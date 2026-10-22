@@ -1,0 +1,7 @@
+import React,{useId} from 'react';
+import {Check} from 'lucide-react';
+const colors=[['青绿','#397f74'],['蓝色','#417cba'],['紫色','#8561a9'],['红色','#c35f52'],['橙色','#bc792e'],['金色','#a48c32'],['绿色','#638448'],['灰色','#657383']];
+export default function ColorInput({label,value='',fallback='#397f74',onChange}) {
+  const id=useId(),valid=/^#[a-f0-9]{6}$/i.test(value);
+  return <fieldset className="color-field"><legend>{label}</legend><div className="color-options" role="group" aria-label={label+'预设'}><button type="button" className={'color-default '+(!value?'active':'')} aria-pressed={!value} onClick={()=>onChange('')}>默认</button>{colors.map(([name,color])=><button type="button" key={color} className="color-swatch" style={{'--swatch':color}} aria-label={label+'：'+name} aria-pressed={value.toLowerCase()===color} title={name} onClick={()=>onChange(color)}>{value.toLowerCase()===color&&<Check size={14}/>}</button>)}</div><div className="color-custom"><label className="custom-color-control"><span style={{background:valid?value:fallback}}/><input type="color" aria-label={'自选'+label} value={valid?value:fallback} onChange={e=>onChange(e.target.value)}/><span>自选颜色</span></label><label className="sr-only" htmlFor={id}>{label+'色值'}</label><input id={id} className="color-hex" aria-label={label+'色值'} maxLength={7} placeholder="#397f74" pattern="#[a-fA-F0-9]{6}" value={value} onChange={e=>onChange(e.target.value)} autoComplete="off" spellCheck={false}/><small>{value?'单独设置此条记录':'使用默认配色'}</small></div></fieldset>;
+}

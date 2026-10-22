@@ -100,7 +100,9 @@ try {
       log_change($db,$u,$pid,'删除',$kind,$id,$before['name']??$before['type'],$before,null);
       $db->commit();reply(['ok'=>true,'deleted_entity'=>$table==='entities'?$id:null,'deleted_descendants'=>array_column($descendants,'id'),'deleted_relations'=>$deletedRelations]);
     }
-    $clean=$table==='entities'?clean_entity(array_merge(['parent_id'=>$before['parent_id']??null,'has_subgraph'=>$before['has_subgraph']??false],$data)):clean_relation($data,$db,$pid);
+    $defaults=['color'=>$before['color']??''];
+    if($table==='entities'){$defaults['parent_id']=$before['parent_id']??null;$defaults['has_subgraph']=$before['has_subgraph']??false;foreach(['x','y'] as $axis)if(isset($before[$axis]))$defaults[$axis]=$before[$axis];}
+    $clean=$table==='entities'?clean_entity(array_merge($defaults,$data)):clean_relation(array_merge($defaults,$data),$db,$pid);
     if($table==='entities')validate_entity_scope($db,$pid,$clean,$before);
     $clean=array_merge($clean,['id'=>$id,'version'=>$version,'created_at'=>$before['created_at']??timestamp(),'updated_at'=>timestamp()]);
     if($before) {
@@ -119,6 +121,8 @@ try {
       log_change($db,$u,$pid,'新增','关系',$relation['id'],$relation['type'],null,$relation);
       $result['relation']=$relation;
     }
+  } elseif($path==='/api/layout'&&$method==='PUT') {
+    $result=['records'=>save_layout($db,$u,$pid,$data)];
   } elseif($path==='/api/import'&&$method==='POST') {
     if(($data['format']??'')!=='zhilian-library'||!in_array($data['schema_version']??null,[1,2],true))throw new ApiError('请选择织联导出的 JSON 文件（版本 1 或 2）');
     $nodes=$data['entities']??null;$edges=$data['relations']??null;

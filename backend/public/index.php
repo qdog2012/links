@@ -75,7 +75,13 @@ function clean_entity($data) {
   $n['has_subgraph']=$data['has_subgraph']??false;
   if(!is_bool($n['has_subgraph']))throw new ApiError('子图开关必须为布尔值');
   foreach(['x','y'] as $k) if(isset($data[$k])) { if(!is_numeric($data[$k])||!is_finite((float)$data[$k])||abs((float)$data[$k])>10000) throw new ApiError('节点位置不正确'); $n[$k]=(float)$data[$k]; }
+  $n['color']=color_field($data);
   return $n;
+}
+function color_field($data) {
+  $value=array_key_exists('color',$data)?$data['color']:'';
+  if(!is_string($value)||($value!==''&&!preg_match('/^#[a-f0-9]{6}$/iD',$value)))throw new ApiError('颜色必须为空或六位十六进制色值，例如 #397f74');
+  return strtolower($value);
 }
 function clean_relation($data,$db,$project) {
   $r=[]; foreach(['source'=>32,'target'=>32,'type'=>60,'role'=>120,'owner'=>120,'description'=>5000,'evidence'=>2000] as $k=>$limit) $r[$k]=string_field($data,$k,$limit);
@@ -87,6 +93,7 @@ function clean_relation($data,$db,$project) {
   $r['status']=$data['status']??'active'; if(!in_array($r['status'],['active','ended'],true)) throw new ApiError('无效的关系状态');
   foreach(['verified_at','start_date','end_date'] as $k) $r[$k]=date_field($data,$k);
   if($r['start_date'] && $r['end_date'] && $r['start_date']>$r['end_date']) throw new ApiError('结束日期不能早于开始日期');
+  $r['color']=color_field($data);
   return $r;
 }
 function all_records($db,$table,$project) {
@@ -97,5 +104,6 @@ function insert_relation($db,$r,$project) { query($db,'INSERT INTO relations(id,
 require ROOT.'/entity-types.php';
 require ROOT.'/relation-types.php';
 require ROOT.'/subgraphs.php';
+require ROOT.'/layout.php';
 require ROOT.'/projects.php';
 require ROOT.'/dispatch.php';
