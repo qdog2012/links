@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback, useId } from 'react';
+import { createPortal } from 'react-dom';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, MarkerType, useReactFlow, ReactFlowProvider } from '@xyflow/react';
 import { Network, Boxes, GitBranch, History, Users, Search, Plus, ArrowUpRight, ArrowRight, ArrowLeft, ChevronDown, ChevronRight, X, SlidersHorizontal, Check, CheckCircle2, Circle, CircleHelp, RefreshCw, Download, Upload, Link2, Unlink, Route, Maximize2, Filter, Server, KeyRound, UserRound, Folder, FileText, Database, Pencil, Trash2, Layers, LogOut, ShieldCheck, Eye, PanelRightClose, PanelRightOpen, LoaderCircle, MoreHorizontal, Archive, AlertCircle, Grip, ExternalLink } from 'lucide-react';
 import { colorOf, isStale, needsReview, neighborhood, findPath, activeRelation, statusNames, roles } from './model.js';
 import TypeInput from './TypeInput.jsx';
 import ColorInput from './ColorInput.jsx';
 import {createLayoutSaver,layoutChanges} from './layout-save.js';
+import { mergeCanvasNodes, finishedPositions } from './canvas-nodes.js';
 import { parentOf, canvasRecords, descendantsOf, scopeTrail, hierarchyOrder } from './subgraphs.js';
 
 const nodeIcons = { '系统': Server, '账号': KeyRound, '人员': UserRound, '项目': Folder, '资源': Database, '文档': FileText };
@@ -38,10 +40,13 @@ function ObjectNode({data,selected}) {
   </div>;
 }
 const nodeTypes={object:ObjectNode};
-function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,onOpen,onEdit,focus,depth,includeEnded,search,types,owner,reviewOnly,pathIds,showDetail,canEdit,onMove,viewStore,isSubgraph,saveState,onRetry,onReload}) {
+function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,onOpen,onEdit,focus,depth,includeEnded,search,types,owner,reviewOnly,pathIds,showDetail,canEdit,onMove,onDragStart,viewStore,isSubgraph,saveState,onRetry,onReload,arrangeOpen,onAskArrange,onCloseArrange}) {
   const flow=useReactFlow();
+  const {setNodes}=flow;
   const [positions,setPositions]=useState(viewStore.positions||{});
+  const [initialViewport]=useState(viewStore.viewport);
   const firstFit=useRef(true);
+  const fitTimer=useRef();
   useEffect(()=>{viewStore.positions=positions;},[positions,viewStore]);
   useEffect(()=>{setPositions(old=>{const next={...old};let changed=false;for(const n of entities)if(next[n.id]&&Math.abs(next[n.id].x-n.x*.87)<.000001&&Math.abs(next[n.id].y-n.y*.66)<.000001){delete next[n.id];changed=true;}return changed?next:old;});},[entities]);
   const visible=useMemo(()=>{
@@ -52,47 +57,152 @@ function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,on
     return result;
   },[entities,relations,types,owner,reviewOnly,focus,selectedKind,selected,depth,includeEnded,search,pathIds]);
   const connected=useMemo(()=>selectedKind==='entity'?neighborhood(selected,entities,relations,1,includeEnded):new Set(),[selected,selectedKind,entities,relations,includeEnded]);
-  const focusedNeighbors=visible.filter(n=>n.id!==selected);
-  function focusedPosition(n) {
-    if(n.id===selected)return{x:245,y:155};
-    const i=focusedNeighbors.findIndex(v=>v.id===n.id);
+  const activeEdges=useMemo(()=>relations.filter(r=>includeEnded||activeRelation(r)),[relations,includeEnded]);
+  const baseNodes=useMemo(()=>{
+    const degrees=new Map();
+    for(const {source,target} of activeEdges){
+      degrees.set(source,(degrees.get(source)||0)+1);
+      if(source!==target)degrees.set(target,(degrees.get(target)||0)+1);
+    }
     const places=[{x:0,y:100},{x:0,y:250},{x:245,y:0},{x:490,y:100},{x:490,y:250},{x:245,y:310},{x:490,y:-40},{x:0,y:-40}];
-    return places[i]||{x:(i%3)*245,y:Math.floor(i/3)*160+470};
+    let neighborIndex=0;
+    return visible.map((n,i)=>{
+      const center=n.id===selected;
+      const slot=center?-1:neighborIndex++;
+      const position=focus&&depth===1&&n.x==null&&n.y==null
+        ? (center?{x:245,y:155}:places[slot]||{x:(slot%3)*245,y:Math.floor(slot/3)*160+470})
+        : {x:(n.x??(i%4)*280)*.87,y:(n.y??Math.floor(i/4)*190)*.66};
+      return {id:n.id,type:'object',position,selected:selectedKind==='entity'&&center,draggable:canEdit,
+        data:{...n,childCount:childCounts[n.id]||0,stale:isStale(n),degree:degrees.get(n.id)||0,
+          dim:!pathIds&&selectedKind==='entity'&&selected&&!connected.has(n.id),path:!!pathIds}};
+    });
+  },[visible,activeEdges,selected,selectedKind,focus,depth,canEdit,childCounts,pathIds,connected]);
+  const nodes=useMemo(()=>baseNodes.map(node=>positions[node.id]?{...node,position:positions[node.id]}:node),[baseNodes,positions]);
+  const lastProjection=useRef(nodes);
+  useEffect(()=>{
+    if(lastProjection.current===nodes)return;
+    lastProjection.current=nodes;
+    setNodes(current=>mergeCanvasNodes(current,nodes));
+  },[nodes,setNodes]);
+  const edges=useMemo(()=>{
+    const byId=new Map(nodes.map(node=>[node.id,node.position]));
+    return activeEdges.filter(r=>byId.has(r.source)&&byId.has(r.target)).map(r=>{
+      const a=byId.get(r.source), b=byId.get(r.target);
+      const horizontal=Math.abs(b.x-a.x)>Math.abs(b.y-a.y)*.8;
+      const out=horizontal?(b.x>a.x?'right':'left'):(b.y>a.y?'bottom':'top');const into={right:'left',left:'right',top:'bottom',bottom:'top'}[out];
+      const inPath=pathIds && pathIds.some((id,i)=>i<pathIds.length-1&&((id===r.source&&pathIds[i+1]===r.target)||(id===r.target&&pathIds[i+1]===r.source)));
+      const hot=inPath || (selectedKind==='relation'&&selected===r.id) || (selectedKind==='entity'&&(r.source===selected||r.target===selected));
+      const faded=selectedKind==='entity'&&selected&&!hot;
+      const edgeColor=r.color||(hot?'#397f74':'#b6bcb5');
+      return {id:r.id,source:r.source,target:r.target,sourceHandle:'s-'+out,targetHandle:'t-'+into,type:'default',label:r.type+(r.role?' · '+r.role:''),markerEnd:{type:MarkerType.ArrowClosed,width:16,height:16,color:r.color||(hot?'#397f74':'#a8aea8')},
+        style:{stroke:edgeColor,strokeWidth:hot?2.6:(r.color?1.8:1.1),opacity:faded?.33:1,strokeDasharray:activeRelation(r)?undefined:'5 4'},labelStyle:{fill:r.color||(hot?'#376a60':'#838b83'),fontSize:13,fontWeight:hot?500:400,opacity:faded?.45:1},labelBgStyle:{fill:'#f6f7f3',fillOpacity:.95},labelBgPadding:[5,3],labelBgBorderRadius:3,interactionWidth:20};
+    });
+  },[nodes,activeEdges,pathIds,selected,selectedKind]);
+  const fitKey=useMemo(()=>baseNodes.map(n=>n.id).sort().join('|'),[baseNodes]);
+  function scheduleFit(options){
+    clearTimeout(fitTimer.current);
+    fitTimer.current=setTimeout(()=>{if(!viewStore.dragging)flow.fitView(options);},80);
   }
-  const nodes=visible.map((n,i)=>({id:n.id,type:'object',position:positions[n.id]||(focus&&depth===1&&n.x==null&&n.y==null?focusedPosition(n):{x:(n.x??(i%4)*280)*.87,y:(n.y??Math.floor(i/4)*190)*.66}),selected:selectedKind==='entity'&&n.id===selected,
-    data:{...n,childCount:childCounts[n.id]||0,stale:isStale(n),degree:relations.filter(r=>(r.source===n.id||r.target===n.id)&&(includeEnded||activeRelation(r))).length,dim:!pathIds&&selectedKind==='entity'&&selected&&!connected.has(n.id),path:!!pathIds},draggable:canEdit}));
-  const visibleIds=new Set(nodes.map(n=>n.id));
-  const edges=relations.filter(r=>visibleIds.has(r.source)&&visibleIds.has(r.target)&&(includeEnded||activeRelation(r))).map(r=>{
-    const a=nodes.find(n=>n.id===r.source).position, b=nodes.find(n=>n.id===r.target).position;
-    const horizontal=Math.abs(b.x-a.x)>Math.abs(b.y-a.y)*.8;
-    const out=horizontal?(b.x>a.x?'right':'left'):(b.y>a.y?'bottom':'top');const into={right:'left',left:'right',top:'bottom',bottom:'top'}[out];
-    const inPath=pathIds && pathIds.some((id,i)=>i<pathIds.length-1&&((id===r.source&&pathIds[i+1]===r.target)||(id===r.target&&pathIds[i+1]===r.source)));
-    const hot=inPath || (selectedKind==='relation'&&selected===r.id) || (selectedKind==='entity'&&(r.source===selected||r.target===selected));
-    const faded=selectedKind==='entity'&&selected&&!hot;
-    const edgeColor=r.color||(hot?'#397f74':'#b6bcb5');
-    return {id:r.id,source:r.source,target:r.target,sourceHandle:'s-'+out,targetHandle:'t-'+into,type:'default',label:r.type+(r.role?' · '+r.role:''),markerEnd:{type:MarkerType.ArrowClosed,width:16,height:16,color:r.color||(hot?'#397f74':'#a8aea8')},
-      style:{stroke:edgeColor,strokeWidth:hot?2.6:(r.color?1.8:1.1),opacity:faded?.33:1,strokeDasharray:activeRelation(r)?undefined:'5 4'},labelStyle:{fill:r.color||(hot?'#376a60':'#838b83'),fontSize:13,fontWeight:hot?500:400,opacity:faded?.45:1},labelBgStyle:{fill:'#f6f7f3',fillOpacity:.95},labelBgPadding:[5,3],labelBgBorderRadius:3,interactionWidth:20};
-  });
-  const fitKey=nodes.map(n=>n.id).sort().join('|');
-  useEffect(()=>{if(firstFit.current){firstFit.current=false;if(viewStore.viewport)return;}const timer=setTimeout(()=>flow.fitView({padding:.08,duration:300,maxZoom:1.15}),80);return()=>clearTimeout(timer);},[fitKey,showDetail,focus]);
-  function layout() { const updated={}; const order=['人员','账号','系统','资源','项目','文档']; const lanes=[...order,...new Set(visible.map(n=>n.type).filter(t=>!order.includes(t)))];const counts={}; visible.forEach(n=>{const col=lanes.indexOf(n.type);const row=counts[n.type]||0;counts[n.type]=row+1;updated[n.id]={x:col*260,y:row*145};});setPositions(p=>({...p,...updated}));onMove(updated);setTimeout(()=>flow.fitView({padding:.15,duration:350}),80); }
+  useEffect(()=>{
+    if(firstFit.current){firstFit.current=false;if(initialViewport)return;}
+    scheduleFit({padding:.08,duration:300,maxZoom:1.15});
+    return()=>clearTimeout(fitTimer.current);
+  },[fitKey,showDetail,focus]);
+  useEffect(()=>()=>{viewStore.dragging=false;clearTimeout(fitTimer.current);},[viewStore]);
+  const handleNodesChange=useCallback(changes=>{
+    const updated=finishedPositions(changes);
+    if(!Object.keys(updated).length)return;
+    viewStore.dragging=false;
+    setPositions(previous=>({...previous,...updated}));
+    onMove(updated);
+  },[viewStore,onMove]);
+  function beginDrag(){
+    viewStore.dragging=true;
+    clearTimeout(fitTimer.current);
+    onDragStart();
+  }
+  const canArrange=canEdit&&visible.length>0;
+  function confirmArrangement(){
+    if(!arrangeOpen||!canArrange)return;
+    const order=['人员','账号','系统','资源','项目','文档'];
+    const lanes=[...new Set([...order,...visible.map(node=>node.type)])];
+    const rows=new Map();
+    const updated=Object.fromEntries(visible.map(node=>{
+      const row=rows.get(node.type)||0;
+      rows.set(node.type,row+1);
+      return [node.id,{x:lanes.indexOf(node.type)*260,y:row*145}];
+    }));
+    onCloseArrange();
+    setPositions(previous=>({...previous,...updated}));
+    onMove(updated);
+    scheduleFit({padding:.15,duration:350});
+  }
+  const saving=saveState?.kind==='pending'||saveState?.kind==='saving';
+  const saveFailed=saveState?.kind==='error';
   return <div className="graph-wrap">
-    <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={changes=>{const updates=changes.filter(c=>c.type==='position'&&c.position);if(updates.length)setPositions(p=>({...p,...Object.fromEntries(updates.map(c=>[c.id,c.position]))}));}} onNodeClick={(_,n)=>onSelect('entity',n.id)} onEdgeClick={(_,r)=>onSelect('relation',r.id)} onNodeDoubleClick={(_,n)=>onOpen(n.id)} onEdgeDoubleClick={(_,r)=>onEdit('relation',r.id)} zoomOnDoubleClick={false} onNodeDragStop={(_,n)=>{setPositions(p=>({...p,[n.id]:n.position}));onMove({[n.id]:n.position});}} defaultViewport={viewStore.viewport} onMoveEnd={(_,viewport)=>{viewStore.viewport=viewport;}} fitView={!viewStore.viewport} minZoom={.2} maxZoom={1.8} nodesConnectable={false} deleteKeyCode={null} selectionKeyCode={null} attributionPosition="top-right">
+    <ReactFlow defaultNodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={handleNodesChange}
+      onNodeClick={(_,n)=>onSelect('entity',n.id)} onEdgeClick={(_,r)=>onSelect('relation',r.id)}
+      onNodeDoubleClick={(_,n)=>onOpen(n.id)} onEdgeDoubleClick={(_,r)=>onEdit('relation',r.id)}
+      onNodeDragStart={beginDrag} onNodeDragStop={()=>{viewStore.dragging=false;}} autoPanOnNodeDrag={false}
+      defaultViewport={initialViewport} onMoveEnd={(_,viewport)=>{viewStore.viewport=viewport;}}
+      zoomOnDoubleClick={false} minZoom={.2} maxZoom={1.8} nodesConnectable={false}
+      deleteKeyCode={null} selectionKeyCode={null} attributionPosition="top-right">
       <Background color="#d5d9d0" gap={22} size={1}/>
       <Controls showInteractive={false}/>
     </ReactFlow>
     {!nodes.length&&<div className="graph-empty"><Network size={38}/><h3>{isSubgraph&&!entities.length?'这张子图还没有对象':'还没有可展示的对象'}</h3><p>{entities.length?'调整筛选条件，或查看本层全图。':isSubgraph?'点击「新建对象」添加步骤、系统或账号，再建立关系。':'从一个系统、账号或项目开始，逐步建立关联。'}</p></div>}
     <div className="graph-corner"><span className="tiny-label">{isSubgraph?'SUBGRAPH':'RELATION MAP'}</span><div>{nodes.length} 个对象 <span>／</span> {edges.length} 条关系</div></div>
-    <div className="graph-actions"><button onClick={layout} disabled={!canEdit} title="按类型排列"><Grip size={15}/>整理布局</button><button onClick={()=>flow.fitView({padding:.16,duration:350})} title="适应画布"><Maximize2 size={16}/></button></div>
-    {canEdit&&<div className={'layout-status '+(saveState?.kind||'idle')} role="status" aria-live="polite" title={saveState?.error?.message}>
-      {saveState?.kind==='saving'||saveState?.kind==='pending'?<><LoaderCircle size={13} className="spin"/>正在保存位置…</>:saveState?.kind==='error'?<><AlertCircle size={13}/><span>位置未保存</span><button onClick={saveState.error?.status===409?onReload:onRetry}>{saveState.error?.status===409?'重新加载':'重试'}</button></>:<><CheckCircle2 size={13}/>{saveState?.kind==='saved'?'位置已自动保存':'移动后自动保存'}</>}
+    <div className="graph-actions">
+      <button onClick={onAskArrange} disabled={!canArrange} title="整理布局" aria-label="整理布局"><Grip size={15}/>整理布局</button>
+      <button onClick={()=>flow.fitView({padding:.16,duration:350})} title="适应画布" aria-label="适应画布"><Maximize2 size={16}/></button>
+    </div>
+    {canEdit&&(saving||saveFailed)&&<div className={`layout-status ${saveFailed?'error':'saving'}`} role="status" title={saveState?.error?.message}>
+      {saving?<><LoaderCircle size={13} className="spin"/>正在保存位置…</>:<><AlertCircle size={13}/><span>位置未保存</span><button onClick={saveState.error?.status===409?onReload:onRetry}>{saveState.error?.status===409?'重新加载':'重试'}</button></>}
     </div>}
     <div className="canvas-hint">双击含子图的对象进入{canEdit?' · 普通对象或关系双击编辑':' · 点击查看属性'}</div>
+    {arrangeOpen&&createPortal(
+      <Modal title="整理布局？" subtitle={`将按类型重新排列当前显示的 ${visible.length} 个对象，并保存新位置。原布局无法恢复。`} onClose={onCloseArrange}>
+        <div className="modal-footer arrange-confirm">
+          <button type="button" className="button" data-initial-focus onClick={onCloseArrange}>取消</button>
+          <button type="button" className="button danger solid" disabled={!canArrange} onClick={confirmArrangement}>确认整理</button>
+        </div>
+      </Modal>, document.body)}
   </div>;
 }
+function WorkspaceActions({compact=false,canEdit,onExport,onImport,onRelate,onNew}) {
+  return <div className={compact?'workspace-actions graph-tools':'workspace-actions page-actions'} aria-label="项目操作" role="group">
+    <button className="button action-export" onClick={onExport} disabled={!canEdit} title="导出" aria-label="导出">
+      <Download size={15}/><span>导出</span>
+    </button>
+    <button className="button" onClick={onImport} disabled={!canEdit} title="导入织联 JSON" aria-label="导入织联 JSON">
+      <Upload size={15}/>
+    </button>
+    <button className="button" onClick={onRelate} disabled={!canEdit} title="建立关系" aria-label="建立关系">
+      <Link2 size={15}/><span>建立关系</span>
+    </button>
+    <button className="button primary" onClick={onNew} disabled={!canEdit} title="新建对象" aria-label="新建对象">
+      <Plus size={16}/><span>新建对象</span>
+    </button>
+  </div>;
+}
+
+function ScopeNavigation({scope,trail,onNavigate,onEdit}) {
+  return <nav className="scope-navigation" aria-label="子图导航">
+    <button type="button" className="icon-button scope-back" onClick={()=>onNavigate(parentOf(scope),scope.id)} title="返回上层" aria-label="返回上层">
+      <ArrowLeft size={16}/>
+    </button>
+    <div className="scope-path">
+      <button type="button" className="icon-button scope-ancestor" onClick={()=>onNavigate(null,trail[0]?.id)} title="返回项目总览" aria-label="返回项目总览"><Network size={15}/></button>
+      {trail.slice(0,-1).map(item=><button key={item.id} type="button" className="scope-ancestor" title={item.name} onClick={()=>onNavigate(item.id)}>{item.name}</button>)}
+    </div>
+    <span className="scope-current" aria-current="page" title={scope.name}>{scope.name}</span>
+    {onEdit&&<button type="button" className="icon-button scope-properties" onClick={onEdit} title="对象属性" aria-label="对象属性"><Pencil size={15}/></button>}
+  </nav>;
+}
+
 function Modal({title,subtitle,onClose,children,wide=false}) {
   const ref=useRef();
-  useEffect(()=>{const previous=document.activeElement;const el=ref.current;const first=el.querySelector('input,select,textarea,button');first?.focus();function key(e){if(e.key==='Escape')onClose();if(e.key==='Tab'){const els=[...el.querySelectorAll('button,input,select,textarea,a[href]')].filter(e=>!e.disabled&&e.tabIndex>=0);if(e.shiftKey&&document.activeElement===els[0]){e.preventDefault();els.at(-1)?.focus();}else if(!e.shiftKey&&document.activeElement===els.at(-1)){e.preventDefault();els[0]?.focus();}}}window.addEventListener('keydown',key);return()=>{window.removeEventListener('keydown',key);previous?.focus();};},[]);
+  useEffect(()=>{const previous=document.activeElement;const el=ref.current;const first=el.querySelector('[data-initial-focus]')||el.querySelector('input,select,textarea,button');first?.focus();function key(e){if(e.key==='Escape')onClose();if(e.key==='Tab'){const els=[...el.querySelectorAll('button,input,select,textarea,a[href]')].filter(e=>!e.disabled&&e.tabIndex>=0);if(e.shiftKey&&document.activeElement===els[0]){e.preventDefault();els.at(-1)?.focus();}else if(!e.shiftKey&&document.activeElement===els.at(-1)){e.preventDefault();els[0]?.focus();}}}window.addEventListener('keydown',key);return()=>{window.removeEventListener('keydown',key);previous?.focus();};},[]);
   return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section className={'modal '+(wide?'wide':'')} role="dialog" aria-modal="true" aria-label={title} ref={ref}><div className="modal-head"><div><h2>{title}</h2>{subtitle&&<p>{subtitle}</p>}</div><button className="icon-button" onClick={onClose} aria-label="关闭"><X size={19}/></button></div>{children}</section></div>;
 }
 function Field({label,children,full=false}) {const generatedId=useId();const id=children.props.id||generatedId;return <div className={'field '+(full?'full':'')}><label htmlFor={id}>{label}</label>{React.cloneElement(children,{id})}</div>;}
@@ -228,7 +338,7 @@ function MemberManager({users,current,project,onSave,onAdd,busy}) {
 export default function App() {
   const [data,setData]=useState(EMPTY_WORKSPACE);
   const [connection,setConnection]=useState(false),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[page,setPage]=useState('graph');
-  const [search,setSearch]=useState(''),[selected,setSelected]=useState(null),[selectedKind,setSelectedKind]=useState('entity'),[showDetail,setShowDetail]=useState(()=>window.innerWidth>680);
+  const [search,setSearch]=useState(''),[selected,setSelected]=useState(null),[selectedKind,setSelectedKind]=useState('entity'),[showDetail,setShowDetail]=useState(false);
   const [types,setTypes]=useState(null),[owner,setOwner]=useState(''),[focus,setFocus]=useState(false),[depth,setDepth]=useState(1),[includeEnded,setIncludeEnded]=useState(false),[reviewOnly,setReviewOnly]=useState(false),[pathIds,setPathIds]=useState(null);
   const [scopeId,setScopeId]=useState(null);
   const graphViews=useRef({});
@@ -326,7 +436,8 @@ export default function App() {
   useEffect(()=>{
     if(!user)return;
     const timer=setInterval(()=>{
-      if(!modal&&!busy&&!layoutSaver.current.hasPending())refresh(true).catch(()=>{});
+      const dragging=Object.values(graphViews.current).some(view=>view.dragging);
+      if(!modal&&!busy&&!dragging&&!layoutSaver.current.hasPending())refresh(true).catch(()=>{});
     },20000);
     return()=>clearInterval(timer);
   },[user?.id,modal,busy,refresh]);
@@ -335,7 +446,7 @@ export default function App() {
   function select(kind,id){setSelectedKind(kind);setSelected(id);setShowDetail(true);if(kind==='relation')setFocus(false);}
   function openEntity(record=null){const source=!record&&page==='graph'&&selectedKind==='entity'&&entities.some(n=>n.id===selected)?selected:null;setModal({type:'entity',record,source});}
   async function editRecord(kind,id){if(!canEdit)return;try{await finishLayout();const current=dataRef.current,item=(kind==='entity'?current.entities:current.relations).find(r=>r.id===id);if(!item)return;if(kind!=='entity'||parentOf(item)===effectiveScope)select(kind,id);setModal({type:kind,record:item});}catch(e){notify(e.message);}}
-  function navigateScope(id,selection=null){setScopeId(id);setSelected(selection);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(window.innerWidth>680);}
+  function navigateScope(id,selection=null){setScopeId(id);setSelected(selection);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(false);}
   function openNode(id){const n=entities.find(n=>n.id===id);if(n?.has_subgraph)navigateScope(id);else editRecord('entity',id);}
   async function openSubgraph(record){if(busy)return;if(record.has_subgraph){navigateScope(record.id);return;}if(!canEdit)return;try{await finishLayout();record=dataRef.current.entities.find(n=>n.id===record.id);const saved=await save('entity',{...record,has_subgraph:true},false);navigateScope(saved.id);notify('已创建子图，当前对象的全部属性和上层关系已保留');}catch(e){notify(e.message);}}
   function deletionPreview(kind,record,nodes=allEntities,edges=allRelations){const descendants=kind==='entity'?descendantsOf(record.id,nodes):[],ids=new Set([record.id,...descendants.map(n=>n.id)]);return {type:'delete',kind,record,descendants,related:kind==='entity'?edges.filter(r=>ids.has(r.source)||ids.has(r.target)):[]};}
@@ -383,6 +494,7 @@ export default function App() {
     }finally{setBusy(false);}
   }
   async function verify(kind,input){try{await save(kind,{...input,verified_at:new Date().toISOString()},false);}catch(e){notify(e.message);}}
+  function startLayoutDrag(){++refreshSequence.current;}
   function queueLayout(positions){
     if(!canEdit)return;
     const changes=layoutChanges(positions,entities,layoutSaver.current.hasPending(layoutContext.key));if(!changes.length)return;
@@ -427,7 +539,7 @@ export default function App() {
     }catch(e){notify(e instanceof TypeError?'暂时无法退出，请恢复网络后重试。':e.message);}
     finally{setBusy(false);}
   }
-  function resetProjectView(){layoutSaver.current.discardUnauthorized();setScopeId(null);graphViews.current={};setSelected(null);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(window.innerWidth>680);setUsers([]);setImportData(null);setImportError('');}
+  function resetProjectView(){layoutSaver.current.discardUnauthorized();setScopeId(null);graphViews.current={};setSelected(null);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(false);setUsers([]);setImportData(null);setImportError('');}
   function clearWorkspace(){
     layoutSaver.current.clear();
     resetProjectView();
@@ -455,17 +567,62 @@ export default function App() {
   const filteredNodes=entities.filter(n=>activeTypes.includes(n.type)&&(!owner||n.owner===owner)&&(!reviewOnly||needsReview(n,relations))&&(includeEnded||n.status==='active')&&[n.name,n.type,n.owner,n.description,...n.tags].join(' ').toLowerCase().includes(search.toLowerCase()));
   const filteredRelations=relations.filter(r=>activeTypes.includes(entities.find(n=>n.id===r.source)?.type)&&activeTypes.includes(entities.find(n=>n.id===r.target)?.type)&&(includeEnded||activeRelation(r))&&(!reviewOnly||isStale(r)||!r.owner)&&(!owner||r.owner===owner)&&[r.type,r.role,r.owner,entities.find(n=>n.id===r.source)?.name,entities.find(n=>n.id===r.target)?.name].join(' ').toLowerCase().includes(search.toLowerCase()));
   const reviewCount=entities.filter(n=>needsReview(n,relations)).length;
-  const pages={graph:['关系图谱','把分散的信息，连接成清晰的上下文。'],entities:['对象目录','系统、账号、人员与更多对象，统一管理。'],relations:['关联关系','每条关联都有方向、依据与有效期。'],audit:['变更记录','查看谁在什么时间，修改了哪些信息。']};
+  const pages={graph:['关系图谱'],entities:['对象目录','系统、账号、人员与更多对象，统一管理。'],relations:['关联关系','每条关联都有方向、依据与有效期。'],audit:['变更记录','查看谁在什么时间，修改了哪些信息。']};
+  const workspaceActions={
+    canEdit,
+    onExport:exportJSON,
+    onImport:()=>importRef.current?.click(),
+    onRelate:()=>openRelation(selectedKind==='entity'?selected:''),
+    onNew:()=>openEntity(),
+  };
+  const scopedHeader=scope&&page!=='audit';
   if(!user)return <SignInPage mode={authMode} loading={loading} connected={connection} busy={busy}
     onSubmit={auth} onMode={setAuthMode} onRetry={()=>refresh().catch(()=>{})} toast={toast}/>;
   return <div className="app-shell"><aside className="sidebar"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('graph');}}><span className="brand-mark"><span/><span/><span/></span><div><strong>织联</strong><small>RELATION LIBRARY</small></div></a><button className="workspace" onClick={openProjects} aria-label="切换或管理项目"><span className="workspace-symbol"><Folder size={15}/></span><div><b>{data.workspace}</b><small>{!data.project||data.project.owned?'我的项目':'参与协作'}</small></div><ChevronDown size={13}/></button><div className="sidebar-label">工作空间</div><nav>{[[Network,'graph','关系图谱',null],[Boxes,'entities','对象目录',entities.length],[GitBranch,'relations','关联关系',relations.length],[History,'audit','变更记录',null]].map(([I,id,label,count])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}><I size={17}/><span>{label}</span>{count!==null&&<small>{count}</small>}</button>)}</nav>
     <div className="sidebar-divider"/><div className="sidebar-label">筛选对象<button className="icon-button" title="重置筛选" onClick={()=>{setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setFocus(false);}}><RefreshCw size={12}/></button></div><div className="type-filters">{allTypes.map(t=><button key={t} className={activeTypes.includes(t)?'checked':''} onClick={()=>setTypes(prev=>{const a=prev??projectTypes;return a.includes(t)?a.filter(x=>x!==t):[...a,t];})} aria-pressed={activeTypes.includes(t)}><span className="type-dot" style={{background:colorOf(t)}}/><span>{t}</span><small>{entities.filter(n=>n.type===t).length}</small><span className="check-box">{activeTypes.includes(t)&&<Check size={10}/>}</span></button>)}</div><label className="owner-filter"><span>负责人</span><select aria-label="筛选负责人" value={owner} onChange={e=>setOwner(e.target.value)}><option value="">所有负责人</option>{owners.map(o=><option key={o}>{o}</option>)}</select></label><button className={'review-filter '+(reviewOnly?'active':'')} onClick={()=>setReviewOnly(!reviewOnly)} aria-pressed={reviewOnly}><CircleHelp size={15}/><span>待核实信息</span><b>{reviewCount}</b></button><label className="include-filter"><input type="checkbox" checked={includeEnded} onChange={e=>setIncludeEnded(e.target.checked)}/><span>包含停用 / 已结束</span></label>
-    <div className="sidebar-bottom"><button className="member-nav" onClick={openMembers}><Users size={16}/><span>项目成员</span><ArrowUpRight size={13}/></button><div className="connection"><i className={connection?'online':''}/>{connection?'PHP · MySQL 已连接':'数据库未连接'}{loading&&<LoaderCircle className="spin" size={12}/>}</div></div></aside>
-    <div className="main-shell"><header className="topbar"><div className="breadcrumb">工作空间 <ChevronRight size={13}/> <span>{pages[page][0]}</span></div><div className="topbar-actions"><label className="search"><Search size={16}/><input ref={searchRef} aria-label="搜索对象与关系" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索对象、负责人、标签…"/><kbd>Ctrl K</kbd>{search&&<button onClick={()=>setSearch('')} aria-label="清空搜索"><X size={13}/></button>}</label><button className="icon-button" title="刷新数据" onClick={()=>refresh().catch(e=>notify(e.message))}><RefreshCw size={17} className={loading?'spin':''}/></button><button className="project-top-button" onClick={openProjects} title="我的项目" aria-label="我的项目"><Folder size={16}/><span>{data.project?.name||'我的项目'}</span></button><button className="user-chip" disabled={busy} onClick={logout} title="退出登录" aria-label="退出登录"><span className="avatar small">{user.name[0]}</span><span>{user.name}</span><LogOut size={13}/></button></div></header>
-    <div className="page-head"><div><div className="overline">CONNECT THE CONTEXT</div><h1>{scope&&page==='graph'?scope.name:pages[page][0]}<span className="head-dot"/></h1><p>{scope?`当前子图 · ${entities.length} 个对象，${relations.length} 条关系`:pages[page][1]}</p></div><div className="page-actions"><button className="button" onClick={exportJSON} disabled={!canEdit}><Download size={15}/><span>导出</span></button><button className="button" onClick={()=>importRef.current.click()} disabled={!canEdit} title="导入织联 JSON"><Upload size={15}/></button><button className="button" onClick={()=>openRelation(selectedKind==='entity'?selected:'')} disabled={!canEdit}><Link2 size={15}/>建立关系</button><button className="button primary" onClick={()=>openEntity()} disabled={!canEdit}><Plus size={16}/>新建对象</button><input type="file" accept=".json,application/json" ref={importRef} onChange={pickImport} hidden/></div></div>
-    {page!=='audit'&&<div className="scope-bar">{scope&&<button className="scope-back" onClick={()=>navigateScope(parentOf(scope),scope.id)} title="返回上层" aria-label="返回上层"><ArrowLeft size={16}/></button>}<nav aria-label="图层路径"><button onClick={()=>navigateScope(null,trail[0]?.id)} aria-current={!scope?'page':undefined}><Network size={14}/><span>项目总览</span></button>{trail.map(n=><React.Fragment key={n.id}><ChevronRight size={13}/><button onClick={()=>navigateScope(n.id)} aria-current={n.id===effectiveScope?'page':undefined} title={n.name}><span>{n.name}</span></button></React.Fragment>)}</nav>{scope&&canEdit&&<button className="scope-properties" aria-label="对象属性" title="对象属性" onClick={()=>editRecord('entity',scope.id)}><Pencil size={14}/><span>对象属性</span></button>}</div>}
-    <div className="content-shell"><section className="workspace-content">{page==='graph'?<><div className="graph-toolbar"><div className="segmented"><button className={!focus?'active':''} onClick={()=>{setFocus(false);setPathIds(null);}}>{scope?'本层全图':'全局图谱'}</button><button className={focus?'active':''} onClick={()=>{if(selectedKind!=='entity'||!selected){notify('请先选择一个对象，再查看它的关联。');return;}setFocus(true);setPathIds(null);}}>局部关联</button></div>{focus&&<select className="depth-select" aria-label="关系层数" value={depth} onChange={e=>setDepth(Number(e.target.value))}><option value={1}>1 层关系</option><option value={2}>2 层关系</option><option value={3}>3 层关系</option></select>}<div className="toolbar-right">{pathIds?<button className="path-badge" onClick={()=>setPathIds(null)}><Route size={14}/>{pathIds.length-1} 步路径<X size={13}/></button>:<button className="text-button" onClick={()=>{setPathError('');setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});setModal({type:'path'});}}><Route size={15}/>查找路径</button>}<span className="toolbar-separator"/><button className="icon-button" title={showDetail?'收起详情':'显示详情'} onClick={()=>setShowDetail(!showDetail)}>{showDetail?<PanelRightClose size={17}/>:<PanelRightOpen size={17}/>}</button></div></div><ReactFlowProvider key={(data.project?.id||'no-project')+':'+viewKey+':'+(layoutStates[layoutContext.key]?.revision||0)}><Graph entities={entities} relations={relations} childCounts={childCounts} viewStore={graphViews.current[viewKey]} isSubgraph={!!scope} onOpen={openNode} selected={selected} selectedKind={selectedKind} onSelect={select} onEdit={editRecord} focus={focus} depth={depth} includeEnded={includeEnded} search={search} types={activeTypes} owner={owner} reviewOnly={reviewOnly} pathIds={pathIds} showDetail={showDetail} canEdit={canEdit} onMove={queueLayout} saveState={layoutStates[layoutContext.key]} onRetry={()=>layoutSaver.current.flush(layoutContext.key)} onReload={reloadLayout}/></ReactFlowProvider><div className="graph-footer"><div className="legend">{allTypes.filter(t=>activeTypes.includes(t)).map(t=><span key={t}><i style={{background:colorOf(t)}}/>{t}</span>)}</div><span><i className="stale-dot"/>超过 90 天未核实</span></div></>:page==='entities'?<div className="list-page"><div className="list-heading"><span>{filteredNodes.length} 个对象</span><small>点击对象查看属性与关联</small></div><div className="table-wrap"><table><thead><tr><th>对象名称</th><th>类型</th><th>负责人</th><th>关联</th><th>最近核实</th><th>状态</th><th/></tr></thead><tbody>{filteredNodes.map(n=><tr key={n.id} className={selected===n.id?'selected':''} onClick={()=>select('entity',n.id)}><td><button className="table-object" onClick={()=>select('entity',n.id)}><span style={{color:n.color||colorOf(n.type)}}><IconOf type={n.type} size={17}/></span>{n.name}{n.has_subgraph&&<Layers size={14} aria-label="包含子图"/>}</button></td><td>{n.type}</td><td>{n.owner||'待补充'}</td><td>{relations.filter(r=>(r.source===n.id||r.target===n.id)&&activeRelation(r)).length}</td><td>{date(n.verified_at)}{isStale(n)&&<i className="stale-dot"/>}</td><td><span className={'status '+(n.status==='active'?'':'muted')}><i/>{statusNames[n.status]}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredNodes.length&&<div className="empty-small">暂无符合条件的对象</div>}</div>:page==='relations'?<div className="list-page"><div className="list-heading"><span>{filteredRelations.length} 条关系</span><small>起点 → 关系 → 终点</small></div><div className="table-wrap"><table><thead><tr><th>起点对象</th><th>关系</th><th>终点对象</th><th>维护人</th><th>状态</th><th/></tr></thead><tbody>{filteredRelations.map(r=><tr key={r.id} className={selected===r.id?'selected':''} onClick={()=>select('relation',r.id)}><td>{entities.find(n=>n.id===r.source)?.name}</td><td><button className="relationship-cell" onClick={()=>select('relation',r.id)}>{r.type}<ArrowRight size={13}/></button>{r.role&&<small className="cell-role">{r.role}</small>}</td><td>{entities.find(n=>n.id===r.target)?.name}</td><td>{r.owner||'待补充'}</td><td><span className={'status '+(!activeRelation(r)?'muted':'')}><i/>{activeRelation(r)?'有效':r.status==='ended'?'已结束':'未生效 / 已到期'}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredRelations.length&&<div className="empty-small">暂无符合条件的关系</div>}</div>:<div className="audit-page"><div className="list-heading"><span>最近 {entries.length} 条记录</span><small>保留修改前后的内容</small></div>{entries.filter(e=>[e.label,e.actor,e.action].join(' ').toLowerCase().includes(search.toLowerCase())).map(e=><AuditItem key={e.id} entry={e}/>)}{!entries.length&&<div className="audit-empty"><History size={30}/><h3>每一次更新，都有迹可循</h3><p>新增或修改对象、建立关系后，记录会出现在这里。</p></div>}</div>}</section>
-    {showDetail&&page!=='audit'&&<Detail kind={selectedKind} record={record} entities={entities} relations={relations} entries={entries} onSelect={select} onEdit={(kind,record)=>editRecord(kind,record.id)} onDelete={openDelete} onSubgraph={openSubgraph} childCount={childCounts[record?.id]||0} onClose={()=>setShowDetail(false)} onRelate={openRelation} onVerify={verify} canEdit={canEdit}/>}</div><footer className="app-footer"><span>织联 <span>·</span> 通用关联信息库</span><span>{`${user?.name} · ${roles[user?.role]} · 每 20 秒同步`}<span>·</span> React / PHP / MySQL</span></footer></div>
+    <div className="sidebar-bottom">
+      <button className="member-nav" onClick={openMembers} title="项目成员" aria-label="项目成员"><Users size={16}/><span>项目成员</span><ArrowUpRight size={13}/></button>
+      <div className="sidebar-meta">
+        {data.project&&roles[user.role]&&<div className="sidebar-role" title={`项目角色：${roles[user.role]}`}>
+          <ShieldCheck size={15} aria-hidden="true"/><span>{roles[user.role]}</span>
+        </div>}
+        {!connection&&<div className="sidebar-warning" role="status" title="连接异常">
+          <AlertCircle size={15} aria-hidden="true"/><span>连接异常</span>
+        </div>}
+      </div>
+    </div></aside>
+    <div className="main-shell"><header className={scopedHeader?'topbar is-scoped':'topbar'}>
+      {scopedHeader?<ScopeNavigation scope={scope} trail={trail} onNavigate={navigateScope} onEdit={canEdit?()=>editRecord('entity',scope.id):null}/>
+        :<div className="breadcrumb">工作空间 <ChevronRight size={13}/> <span>{pages[page][0]}</span></div>}
+      <div className="topbar-actions"><label className="search"><Search size={16}/><input ref={searchRef} aria-label="搜索对象与关系" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索对象、负责人、标签…"/><kbd>Ctrl K</kbd>{search&&<button onClick={()=>setSearch('')} aria-label="清空搜索"><X size={13}/></button>}</label><button className="icon-button" title="刷新数据" onClick={()=>refresh().catch(e=>notify(e.message))}><RefreshCw size={17} className={loading?'spin':''}/></button><button className="project-top-button" onClick={openProjects} title="我的项目" aria-label="我的项目"><Folder size={16}/><span>{data.project?.name||'我的项目'}</span></button><button className="user-chip" disabled={busy} onClick={logout} title="退出登录" aria-label="退出登录"><span className="avatar small">{user.name[0]}</span><span>{user.name}</span><LogOut size={13}/></button></div></header>
+    {page!=='graph'&&<div className="page-head">
+      <div><h1>{pages[page][0]}</h1><p>{pages[page][1]}</p></div>
+      <WorkspaceActions {...workspaceActions}/>
+    </div>}
+    <input type="file" accept=".json,application/json" ref={importRef} onChange={pickImport} hidden/>
+    <div className={page==='graph'?'content-shell canvas-shell':'content-shell'}><section className="workspace-content" aria-label={pages[page][0]}>{page==='graph'?<><div className="graph-toolbar">
+      <div className="graph-modes">
+        <div className="segmented">
+          <button className={!focus?'active':''} aria-pressed={!focus} onClick={()=>{setFocus(false);setPathIds(null);}}>{scope?'本层全图':'全局图谱'}</button>
+          <button className={focus?'active':''} aria-pressed={focus} onClick={()=>{if(selectedKind!=='entity'||!selected){notify('请先选择一个对象，再查看它的关联。');return;}setFocus(true);setPathIds(null);}}>局部关联</button>
+        </div>
+        {focus&&<select className="depth-select" aria-label="关系层数" value={depth} onChange={e=>setDepth(Number(e.target.value))}><option value={1}>1 层关系</option><option value={2}>2 层关系</option><option value={3}>3 层关系</option></select>}
+      </div>
+      <div className="toolbar-right">
+        {pathIds?<button className="path-badge" aria-label="退出路径查看" title="退出路径查看" onClick={()=>setPathIds(null)}><Route size={14}/><span>{pathIds.length-1} 步路径</span><X size={13}/></button>
+          :<button className="text-button" aria-label="查找路径" title="查找路径" onClick={()=>{setPathError('');setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});setModal({type:'path'});}}><Route size={15}/><span>查找路径</span></button>}
+        <button className="icon-button" aria-label={showDetail?'收起详情':'显示详情'} title={showDetail?'收起详情':'显示详情'} onClick={()=>setShowDetail(!showDetail)}>
+          {showDetail?<PanelRightClose size={17}/>:<PanelRightOpen size={17}/>}
+        </button>
+        <span className="toolbar-separator" aria-hidden="true"/>
+        <WorkspaceActions compact {...workspaceActions}/>
+      </div>
+    </div>
+    <ReactFlowProvider key={(data.project?.id||'no-project')+':'+viewKey+':'+(layoutStates[layoutContext.key]?.revision||0)}><Graph entities={entities} relations={relations} childCounts={childCounts} viewStore={graphViews.current[viewKey]} isSubgraph={!!scope} onOpen={openNode} selected={selected} selectedKind={selectedKind} onSelect={select} onEdit={editRecord} focus={focus} depth={depth} includeEnded={includeEnded} search={search} types={activeTypes} owner={owner} reviewOnly={reviewOnly} pathIds={pathIds} showDetail={showDetail} canEdit={canEdit} onMove={queueLayout} onDragStart={startLayoutDrag} saveState={layoutStates[layoutContext.key]} onRetry={()=>layoutSaver.current.flush(layoutContext.key)} onReload={reloadLayout}
+      arrangeOpen={modal?.type==='layout'} onAskArrange={()=>setModal({type:'layout'})} onCloseArrange={()=>setModal(null)}
+    /></ReactFlowProvider><div className="graph-footer"><div className="legend">{allTypes.filter(t=>activeTypes.includes(t)).map(t=><span key={t}><i style={{background:colorOf(t)}}/>{t}</span>)}</div><span><i className="stale-dot"/>超过 90 天未核实</span></div></>:page==='entities'?<div className="list-page"><div className="list-heading"><span>{filteredNodes.length} 个对象</span><small>点击对象查看属性与关联</small></div><div className="table-wrap"><table><thead><tr><th>对象名称</th><th>类型</th><th>负责人</th><th>关联</th><th>最近核实</th><th>状态</th><th/></tr></thead><tbody>{filteredNodes.map(n=><tr key={n.id} className={selected===n.id?'selected':''} onClick={()=>select('entity',n.id)}><td><button className="table-object" onClick={()=>select('entity',n.id)}><span style={{color:n.color||colorOf(n.type)}}><IconOf type={n.type} size={17}/></span>{n.name}{n.has_subgraph&&<Layers size={14} aria-label="包含子图"/>}</button></td><td>{n.type}</td><td>{n.owner||'待补充'}</td><td>{relations.filter(r=>(r.source===n.id||r.target===n.id)&&activeRelation(r)).length}</td><td>{date(n.verified_at)}{isStale(n)&&<i className="stale-dot"/>}</td><td><span className={'status '+(n.status==='active'?'':'muted')}><i/>{statusNames[n.status]}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredNodes.length&&<div className="empty-small">暂无符合条件的对象</div>}</div>:page==='relations'?<div className="list-page"><div className="list-heading"><span>{filteredRelations.length} 条关系</span><small>起点 → 关系 → 终点</small></div><div className="table-wrap"><table><thead><tr><th>起点对象</th><th>关系</th><th>终点对象</th><th>维护人</th><th>状态</th><th/></tr></thead><tbody>{filteredRelations.map(r=><tr key={r.id} className={selected===r.id?'selected':''} onClick={()=>select('relation',r.id)}><td>{entities.find(n=>n.id===r.source)?.name}</td><td><button className="relationship-cell" onClick={()=>select('relation',r.id)}>{r.type}<ArrowRight size={13}/></button>{r.role&&<small className="cell-role">{r.role}</small>}</td><td>{entities.find(n=>n.id===r.target)?.name}</td><td>{r.owner||'待补充'}</td><td><span className={'status '+(!activeRelation(r)?'muted':'')}><i/>{activeRelation(r)?'有效':r.status==='ended'?'已结束':'未生效 / 已到期'}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredRelations.length&&<div className="empty-small">暂无符合条件的关系</div>}</div>:<div className="audit-page"><div className="list-heading"><span>最近 {entries.length} 条记录</span><small>保留修改前后的内容</small></div>{entries.filter(e=>[e.label,e.actor,e.action].join(' ').toLowerCase().includes(search.toLowerCase())).map(e=><AuditItem key={e.id} entry={e}/>)}{!entries.length&&<div className="audit-empty"><History size={30}/><h3>每一次更新，都有迹可循</h3><p>新增或修改对象、建立关系后，记录会出现在这里。</p></div>}</div>}</section>
+    {showDetail&&page!=='audit'&&<Detail kind={selectedKind} record={record} entities={entities} relations={relations} entries={entries} onSelect={select} onEdit={(kind,record)=>editRecord(kind,record.id)} onDelete={openDelete} onSubgraph={openSubgraph} childCount={childCounts[record?.id]||0} onClose={()=>setShowDetail(false)} onRelate={openRelation} onVerify={verify} canEdit={canEdit}/>}</div>
+    </div>
     {modal?.type==='delete'&&<Modal title={'删除'+(modal.kind==='entity'?'对象':'关系')} subtitle="确认删除内容与影响范围。" onClose={closeDelete}><DeleteConfirm key={modal.revision||0} kind={modal.kind} record={modal.record} related={modal.related} descendants={modal.descendants} entities={allEntities} onDelete={deleteRecord} onReload={reloadDelete} onClose={closeDelete} busy={busy}/></Modal>}
     {modal?.type==='entity'&&<Modal title={modal.record?'编辑对象':'新建对象'} subtitle={modal.record?'编辑对象属性，子图内容和上层关系会保留。':scope?`新对象将创建在「${scope.name}」子图中。`:'任何需要记录的信息，都可以成为一个对象。'} onClose={()=>setModal(null)}><ObjectForm record={modal.record} parentId={effectiveScope} childCount={childCounts[modal.record?.id]||0} allTypes={allTypes} relationTypes={allRelationTypes} entities={entities} source={modal.source} onClose={()=>setModal(null)} busy={busy} onSave={f=>save('entity',f)}/></Modal>}
     {modal?.type==='relation'&&<Modal title={modal.record?'编辑关系':'建立关系'} subtitle="用一条有方向的关系，连接两个对象。" onClose={()=>setModal(null)}><RelationForm record={modal.record} relationTypes={allRelationTypes} entities={entities} source={modal.source} onClose={()=>setModal(null)} busy={busy} onSave={f=>save('relation',f)}/></Modal>}
