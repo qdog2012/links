@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback, useId } from 'react';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, MarkerType, useReactFlow, ReactFlowProvider } from '@xyflow/react';
 import { Network, Boxes, GitBranch, History, Users, Search, Plus, ArrowUpRight, ArrowRight, ArrowLeft, ChevronDown, ChevronRight, X, SlidersHorizontal, Check, CheckCircle2, Circle, CircleHelp, RefreshCw, Download, Upload, Link2, Unlink, Route, Maximize2, Filter, Server, KeyRound, UserRound, Folder, FileText, Database, Pencil, Trash2, Layers, LogOut, ShieldCheck, Eye, PanelRightClose, PanelRightOpen, LoaderCircle, MoreHorizontal, Archive, AlertCircle, Grip, ExternalLink } from 'lucide-react';
-import { demoData, colorOf, isStale, needsReview, neighborhood, findPath, activeRelation, statusNames, roles } from './model.js';
+import { colorOf, isStale, needsReview, neighborhood, findPath, activeRelation, statusNames, roles } from './model.js';
 import TypeInput from './TypeInput.jsx';
 import ColorInput from './ColorInput.jsx';
 import {createLayoutSaver,layoutChanges} from './layout-save.js';
@@ -13,10 +13,14 @@ const today = () => new Date().toLocaleDateString('en-CA');
 const date = v => v ? new Date(v).toLocaleDateString('zh-CN') : '尚未确认';
 const time = v => new Date(v).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 const fieldLabels = { name:'名称',type:'类型',owner:'负责人',status:'状态',description:'说明',tags:'标签',fields:'扩展字段',verified_at:'最近核实',source:'起点对象',target:'终点对象',role:'权限 / 角色',evidence:'信息来源',start_date:'生效日期',end_date:'结束日期',x:'位置 X',y:'位置 Y',password:'密码',active:'是否启用',parent_id:'所属图层',has_subgraph:'包含子图',color:'颜色' };
+function normalizeTypes(types = []) {
+  return [...new Set(types.filter(t=>typeof t==='string'&&t.trim()).map(t=>t.trim()))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+}
 function changes(entry) {
   const before=entry.before||{}, after=entry.after||{};
   return [...new Set([...Object.keys(before),...Object.keys(after)])].filter(k=>!['id','created_at','updated_at','version'].includes(k) && JSON.stringify(before[k])!==JSON.stringify(after[k]));
 }
+const EMPTY_WORKSPACE = { user: null, project: null, entities: [], relations: [], entries: [] };
 let currentProjectId = null;
 async function api(path, method='GET', body, projectId=currentProjectId) {
   const res=await fetch('/api/'+path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json','X-Zhilian-Request':'1',...(projectId?{'X-Project-Id':projectId}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -107,17 +111,74 @@ function RelationForm({record,relationTypes,entities,source,onSave,onClose,busy}
   async function submit(e){e.preventDefault();setError('');if(f.source===f.target){setError('请选择两个不同的对象');return;}if(!f.type.trim()){setError('请填写关系类型');return;}try{await onSave({...f,type:f.type.trim()});}catch(e){setError(e.message);}}
   return <form onSubmit={submit}><div className="relation-preview"><span>{entities.find(n=>n.id===f.source)?.name||'起点对象'}</span><ArrowRight size={18}/><span>{entities.find(n=>n.id===f.target)?.name||'终点对象'}</span></div><div className="form-grid"><Field label="起点对象 *"><select required value={f.source} onChange={e=>change('source',e.target.value)}><option value="">选择起点</option>{entities.map(n=><option key={n.id} value={n.id}>{n.name} · {n.type}</option>)}</select></Field><Field label="终点对象 *"><select required value={f.target} onChange={e=>change('target',e.target.value)}><option value="">选择终点</option>{entities.filter(n=>n.id!==f.source).map(n=><option key={n.id} value={n.id}>{n.name} · {n.type}</option>)}</select></Field><Field label="关系类型 *"><TypeInput required maxLength={60} label="关系类型" value={f.type} onChange={value=>change('type',value)} options={relationTypes}/></Field><Field label="权限 / 角色"><input value={f.role} onChange={e=>change('role',e.target.value)} placeholder="例如：管理员、只读"/></Field><Field label="维护负责人"><input value={f.owner} onChange={e=>change('owner',e.target.value)}/></Field><Field label="最近核实"><input type="date" value={f.verified_at?.slice(0,10)||''} onChange={e=>change('verified_at',e.target.value)}/></Field><Field label="生效日期"><input type="date" value={f.start_date} onChange={e=>change('start_date',e.target.value)}/></Field><Field label="结束日期"><input type="date" value={f.end_date} min={f.start_date||undefined} onChange={e=>change('end_date',e.target.value)}/></Field><Field label="状态"><select value={f.status} onChange={e=>change('status',e.target.value)}><option value="active">有效</option><option value="ended">已结束</option></select></Field><Field label="信息来源"><input value={f.evidence} onChange={e=>change('evidence',e.target.value)} placeholder="例如：管理员确认、工单编号"/></Field><Field label="关系说明" full><textarea rows={2} value={f.description} onChange={e=>change('description',e.target.value)}/></Field></div><ColorInput label="关系线颜色" value={f.color||''} onChange={value=>change('color',value)}/>{error&&<p className="error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="button" onClick={onClose}>取消</button><button className="button primary" disabled={busy}><Link2 size={15}/>保存关系</button></div></form>;
 }
-function AuthForm({register,connected,onSubmit,onClose,busy,onMode}) {
-  const [f,setF]=useState({username:'',name:'',password:'',password_confirmation:'',project_name:'我的关联信息库',with_demo:false});const [error,setError]=useState('');
-  async function submit(e){e.preventDefault();setError('');if(register&&f.password!==f.password_confirmation){setError('两次输入的密码不一致');return;}try{await onSubmit(f);}catch(e){setError(e.message);}}
-  return <form onSubmit={submit}>{!connected&&<p className="error">MySQL 尚未连接。请按 README 配置 backend/.env 后刷新。</p>}<div className="form-grid">{register&&<Field label="你的姓名" full><input required maxLength={80} autoComplete="name" value={f.name} onChange={e=>setF({...f,name:e.target.value})} placeholder="变更记录中显示的名字"/></Field>}<Field label="登录账号" full><input required maxLength={80} autoComplete="username" value={f.username} onChange={e=>setF({...f,username:e.target.value})} placeholder="设置唯一的账号名称"/></Field><Field label="密码" full><input required type="password" minLength={8} maxLength={register?72:256} autoComplete={register?'new-password':'current-password'} value={f.password} onChange={e=>setF({...f,password:e.target.value})} placeholder="至少 8 个字符"/></Field>{register&&<><Field label="确认密码" full><input required type="password" minLength={8} maxLength={register?72:256} autoComplete="new-password" value={f.password_confirmation} onChange={e=>setF({...f,password_confirmation:e.target.value})}/></Field><Field label="第一个项目名称" full><input required maxLength={80} value={f.project_name} onChange={e=>setF({...f,project_name:e.target.value})}/></Field></>}</div>{register&&<label className="checkbox-line"><input type="checkbox" checked={f.with_demo} onChange={e=>setF({...f,with_demo:e.target.checked})}/><span>在我的项目中加入示例对象与关系</span></label>}{register&&<p className="form-note">项目默认仅你可见。你可以创建更多项目，也可以添加已注册的用户协作。</p>}{error&&<p className="error" role="alert">{error}</p>}<div className="auth-mode"><span>{register?'已有账号？':'还没有账号？'}</span><button type="button" className="text-button" onClick={()=>onMode(register?'login':'register')}>{register?'立即登录':'注册账号'}<ArrowRight size={12}/></button></div><div className="modal-footer"><button type="button" className="button" onClick={onClose}>取消</button><button className="button primary" disabled={busy||!connected}>{busy?<LoaderCircle className="spin" size={15}/>:<ShieldCheck size={15}/>} {register?'注册并创建项目':'登录'}</button></div></form>;
+function AuthForm({register, onSubmit, busy, onMode}) {
+  const [form,setForm] = useState({username:'',name:'',password:'',password_confirmation:'',project_name:'我的关联信息库'});
+  const [error,setError] = useState('');
+  function change(field,value) { setForm(previous=>({...previous,[field]:value})); }
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    setError('');
+    if (register && form.password!==form.password_confirmation) {
+      setError('两次输入的密码不一致');
+      return;
+    }
+    try { await onSubmit(form); }
+    catch (error) { setError(error instanceof TypeError?'连接失败，请重试。':error.message); }
+  }
+  return <form className="sign-in-form" onSubmit={submit}>
+    <div className="form-grid">
+      {register&&<Field label="你的姓名" full><input required maxLength={80} autoComplete="name" value={form.name} onChange={e=>change('name',e.target.value)}/></Field>}
+      <Field label="登录账号" full><input required maxLength={80} autoComplete="username" value={form.username} onChange={e=>change('username',e.target.value)}/></Field>
+      <Field label="密码" full><input required type="password" minLength={register?8:1} maxLength={register?72:256} autoComplete={register?'new-password':'current-password'} value={form.password} onChange={e=>change('password',e.target.value)} placeholder={register?'至少 8 个字符':undefined}/></Field>
+      {register&&<>
+        <Field label="确认密码" full><input required type="password" minLength={8} maxLength={72} autoComplete="new-password" value={form.password_confirmation} onChange={e=>change('password_confirmation',e.target.value)}/></Field>
+        <Field label="第一个项目名称" full><input required maxLength={80} value={form.project_name} onChange={e=>change('project_name',e.target.value)}/></Field>
+      </>}
+    </div>
+    {error&&<p className="error" role="alert">{error}</p>}
+    <button className="button primary sign-in-submit" disabled={busy}>
+      {busy?<LoaderCircle className="spin" size={16}/>:<ShieldCheck size={16}/>}
+      {register?'注册并创建项目':'登录'}
+    </button>
+    <div className="auth-mode">
+      <span>{register?'已有账号？':'还没有账号？'}</span>
+      <button type="button" className="text-button" disabled={busy} onClick={()=>onMode(register?'login':'register')}>
+        {register?'返回登录':'注册账号'}<ArrowRight size={14}/>
+      </button>
+    </div>
+  </form>;
 }
+
+function SignInPage({mode, loading, connected, busy, onSubmit, onMode, onRetry, toast}) {
+  const register = mode === 'register';
+  return <main className="sign-in-page">
+    <div className="sign-in-content">
+      <div className="sign-in-brand">
+        <span className="brand-mark" aria-hidden="true"><span/><span/><span/></span>
+        <span><strong>织联</strong><small>通用关联信息库</small></span>
+      </div>
+      {loading
+        ? <p className="sign-in-loading" role="status"><LoaderCircle className="spin" size={17}/>正在恢复登录状态…</p>
+        : <section aria-labelledby="sign-in-title">
+          <h1 id="sign-in-title">{register?'注册账号':'登录织联'}</h1>
+          {!connected&&<div className="sign-in-connection">
+            <p role="status">暂时无法连接服务。</p>
+            <button type="button" className="text-button" disabled={busy} onClick={onRetry}>重新连接<RefreshCw size={14}/></button>
+          </div>}
+          <AuthForm key={mode} register={register} onSubmit={onSubmit} busy={busy} onMode={onMode}/>
+        </section>}
+    </div>
+    {toast&&<div className="toast" role="status">{toast}</div>}
+  </main>;
+}
+
 function ProjectManager({projects,current,user,onSwitch,onSave,busy}) {
-  const [editing,setEditing]=useState(null),[f,setF]=useState({name:'',description:'',with_demo:false}),[error,setError]=useState('');
-  function edit(p){setEditing(p?.id||'new');setF(p?{...p}:{name:'',description:'',with_demo:false});setError('');}
+  const [editing,setEditing]=useState(null),[f,setF]=useState({name:'',description:''}),[error,setError]=useState('');
+  function edit(p){setEditing(p?.id||'new');setF(p?{...p}:{name:'',description:''});setError('');}
   async function submit(e){e.preventDefault();setError('');try{await onSave(f,editing==='new'?null:editing);setEditing(null);}catch(e){setError(e.message);}}
   const owned=projects.filter(p=>p.owner_id===user?.id), shared=projects.filter(p=>p.owner_id!==user?.id);
-  return <>{!editing?<><div className="project-section-label">我的项目 <span>{owned.length}</span></div>{owned.map(p=><ProjectRow key={p.id} project={p} current={current} onSwitch={onSwitch} onEdit={()=>edit(p)} busy={busy}/>)}{!!shared.length&&<><div className="project-section-label">参与协作 <span>{shared.length}</span></div>{shared.map(p=><ProjectRow key={p.id} project={p} current={current} onSwitch={onSwitch} busy={busy}/>)}</>}<button className="button primary project-create" onClick={()=>edit(null)}><Plus size={15}/>新建项目</button><p className="form-note">每个项目独立保存对象、关系和变更记录。只有加入该项目的成员可以访问。</p></>:<form onSubmit={submit}><div className="form-grid"><Field label="项目名称 *" full><input required maxLength={80} value={f.name} onChange={e=>setF({...f,name:e.target.value})} placeholder="例如：内部系统关联信息"/></Field><Field label="项目说明" full><textarea rows={3} maxLength={2000} value={f.description} onChange={e=>setF({...f,description:e.target.value})} placeholder="这个项目用于记录哪些关联信息"/></Field></div>{editing==='new'&&<label className="checkbox-line"><input type="checkbox" checked={f.with_demo} onChange={e=>setF({...f,with_demo:e.target.checked})}/><span>加入示例对象与关系</span></label>}{error&&<p className="error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="button" onClick={()=>setEditing(null)}>返回项目列表</button><button className="button primary" disabled={busy}><Check size={15}/>{editing==='new'?'创建项目':'保存资料'}</button></div></form>}</>;
+  return <>{!editing?<><div className="project-section-label">我的项目 <span>{owned.length}</span></div>{owned.map(p=><ProjectRow key={p.id} project={p} current={current} onSwitch={onSwitch} onEdit={()=>edit(p)} busy={busy}/>)}{!!shared.length&&<><div className="project-section-label">参与协作 <span>{shared.length}</span></div>{shared.map(p=><ProjectRow key={p.id} project={p} current={current} onSwitch={onSwitch} busy={busy}/>)}</>}<button className="button primary project-create" onClick={()=>edit(null)}><Plus size={15}/>新建项目</button><p className="form-note">每个项目独立保存对象、关系和变更记录。只有加入该项目的成员可以访问。</p></>:<form onSubmit={submit}><div className="form-grid"><Field label="项目名称 *" full><input required maxLength={80} value={f.name} onChange={e=>setF({...f,name:e.target.value})} placeholder="例如：内部系统关联信息"/></Field><Field label="项目说明" full><textarea rows={3} maxLength={2000} value={f.description} onChange={e=>setF({...f,description:e.target.value})} placeholder="这个项目用于记录哪些关联信息"/></Field></div>{error&&<p className="error" role="alert">{error}</p>}<div className="modal-footer"><button type="button" className="button" onClick={()=>setEditing(null)}>返回项目列表</button><button className="button primary" disabled={busy}><Check size={15}/>{editing==='new'?'创建项目':'保存资料'}</button></div></form>}</>;
 }
 function ProjectRow({project:p,current,onSwitch,onEdit,busy}) {
   const active=p.id===current?.id;
@@ -165,19 +226,20 @@ function MemberManager({users,current,project,onSave,onAdd,busy}) {
     {adding?<form onSubmit={e=>{e.preventDefault();action(async()=>{await onAdd(f);setAdding(false);setF({username:'',role:'editor'});});}}><div className="form-grid"><Field label="对方的登录账号"><input required value={f.username} onChange={e=>setF({...f,username:e.target.value})} placeholder="对方需要先完成注册"/></Field><Field label="项目权限"><select value={f.role} onChange={e=>setF({...f,role:e.target.value})}>{Object.entries(roles).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></Field></div><div className="modal-footer"><button type="button" className="button" onClick={()=>setAdding(false)}>取消</button><button className="button primary" disabled={busy}>添加到当前项目</button></div></form>:<button className="button primary" onClick={()=>setAdding(true)}><Plus size={15}/>添加协作者</button>}{error&&<p className="error" role="alert">{error}</p>}<p className="form-note">权限仅适用于当前项目。移出项目不会停用对方账号，也不会影响对方的其他项目。</p></>;
 }
 export default function App() {
-  const [data,setData]=useState(()=>{try {const saved=JSON.parse(localStorage.getItem('zhilian-demo-v1'));return saved?.demo?saved:demoData();}catch{return demoData();}});
+  const [data,setData]=useState(EMPTY_WORKSPACE);
   const [connection,setConnection]=useState(false),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[page,setPage]=useState('graph');
-  const [search,setSearch]=useState(''),[selected,setSelected]=useState('crm'),[selectedKind,setSelectedKind]=useState('entity'),[showDetail,setShowDetail]=useState(()=>window.innerWidth>680);
+  const [search,setSearch]=useState(''),[selected,setSelected]=useState(null),[selectedKind,setSelectedKind]=useState('entity'),[showDetail,setShowDetail]=useState(()=>window.innerWidth>680);
   const [types,setTypes]=useState(null),[owner,setOwner]=useState(''),[focus,setFocus]=useState(false),[depth,setDepth]=useState(1),[includeEnded,setIncludeEnded]=useState(false),[reviewOnly,setReviewOnly]=useState(false),[pathIds,setPathIds]=useState(null);
   const [scopeId,setScopeId]=useState(null);
   const graphViews=useRef({});
   const dataRef=useRef(data);dataRef.current=data;
   const [layoutStates,setLayoutStates]=useState({});
   const layoutSaver=useRef(null);
+  const [authMode,setAuthMode]=useState('login');
   const [modal,setModal]=useState(null),[toast,setToast]=useState(''),[users,setUsers]=useState([]),[pathForm,setPathForm]=useState({source:'',target:''}),[pathError,setPathError]=useState('');
   const [importData,setImportData]=useState(null),[importError,setImportError]=useState('');
   const searchRef=useRef(),importRef=useRef(),toastTimer=useRef(),refreshSequence=useRef(0),deletingRef=useRef(false);
-  const {entities:allEntities,relations:allRelations,user,demo,entries=[]}=data;
+  const {entities:allEntities,relations:allRelations,user,entries=[]}=data;
   const scope=allEntities.find(n=>n.id===scopeId&&n.has_subgraph)||null;
   const effectiveScope=scope?.id||null;
   const {entities,relations}=useMemo(()=>canvasRecords(allEntities,allRelations,effectiveScope),[allEntities,allRelations,effectiveScope]);
@@ -186,31 +248,20 @@ export default function App() {
   const viewKey=effectiveScope||'root';
   if(!graphViews.current[viewKey])graphViews.current[viewKey]={};
   useEffect(()=>{if(scopeId&&!scope){setScopeId(null);setSelected(null);setFocus(false);setPathIds(null);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setModal(null);}},[scopeId,scope]);
-  const allTypes=useMemo(()=>[...new Set([...(data.entity_types||[]),...(demo?entries.filter(e=>e.kind==='对象'&&(e.action==='新增'||e.action==='修改'&&e.before?.type!==e.after?.type)).map(e=>e.after?.type):[])].filter(t=>typeof t==='string'&&t.trim()).map(t=>t.trim()))].sort((a,b)=>a.localeCompare(b,'zh-CN')),[data.entity_types,demo,entries]);
-  const allRelationTypes=useMemo(()=>[...new Set([...(data.relation_types||[]),...(demo?entries.filter(e=>e.kind==='关系'&&(e.action==='新增'||e.action==='修改'&&e.before?.type!==e.after?.type)).map(e=>e.after?.type):[])].filter(t=>typeof t==='string'&&t.trim()).map(t=>t.trim()))].sort((a,b)=>a.localeCompare(b,'zh-CN')),[data.relation_types,demo,entries]);
+  const allTypes=useMemo(()=>normalizeTypes(data.entity_types),[data.entity_types]);
+  const allRelationTypes=useMemo(()=>normalizeTypes(data.relation_types),[data.relation_types]);
   const projectTypes=useMemo(()=>[...new Set(entities.map(n=>n.type))],[entities]);
   const activeTypes=types??projectTypes;
   const owners=[...new Set(entities.map(n=>n.owner).filter(Boolean))];
-  const canEdit=!loading&&(demo||!!data.project&&user?.role!=='viewer');
-  const layoutContext={key:(demo?'demo':data.project?.id)+':'+viewKey,projectId:data.project?.id||null,parentId:effectiveScope,demo};
+  const canEdit=!loading&&!busy&&!!data.project&&!!user&&user.role!=='viewer';
+  const layoutContext={key:(data.project?.id||'no-project')+':'+viewKey,projectId:data.project?.id||null,parentId:effectiveScope};
   if(!layoutSaver.current)layoutSaver.current=createLayoutSaver({
     async persist(context,positions){
-      if(!context.demo)return (await api('layout','PUT',{parent_id:context.parentId,positions},context.projectId)).records;
-      const current=dataRef.current;if(!current.demo)throw new Error('示例空间已切换，请重新加载');
-      const t=new Date().toISOString(),records=positions.map(p=>{
-        const n=current.entities.find(n=>n.id===p.id);if(!n)throw new Error('对象不存在，请刷新');
-        if(!Number.isFinite(p.x)||!Number.isFinite(p.y)||Math.abs(p.x)>10000||Math.abs(p.y)>10000)throw new Error('节点位置超出范围，请移回画布后重试');
-        if(n.x===p.x&&n.y===p.y)return n;
-        if((n.x??null)!==p.from.x||(n.y??null)!==p.from.y)throw Object.assign(new Error('对象位置已更新，请重新加载'),{status:409});
-        return {...n,x:p.x,y:p.y,version:n.version+1,updated_at:t};
-      });
-      const byId=new Map(records.map(n=>[n.id,n])),audit=records.filter(n=>n!==current.entities.find(v=>v.id===n.id)).map(n=>({id:crypto.randomUUID(),at:t,actor:'本机试用者',action:'修改',kind:'对象',object_id:n.id,label:n.name,before:current.entities.find(v=>v.id===n.id),after:n}));
-      const next={...current,entities:current.entities.map(n=>byId.get(n.id)||n),entries:[...audit,...current.entries]};
-      dataRef.current=next;setData(next);return records;
+      return (await api('layout','PUT',{parent_id:context.parentId,positions},context.projectId)).records;
     },
     onSaved(context,records){
       ++refreshSequence.current;setLoading(false);
-      const merge=d=>{if(d.demo!==context.demo||(!context.demo&&d.project?.id!==context.projectId))return d;const byId=new Map(records.map(n=>[n.id,n]));return {...d,entities:d.entities.map(n=>{const saved=byId.get(n.id);return saved&&saved.version>=n.version?saved:n;})};};
+      const merge=d=>{if(d.project?.id!==context.projectId)return d;const byId=new Map(records.map(n=>[n.id,n]));return {...d,entities:d.entities.map(n=>{const saved=byId.get(n.id);return saved&&saved.version>=n.version?saved:n;})};};
       dataRef.current=merge(dataRef.current);setData(merge);
     },
     onState(context,state){setLayoutStates(old=>({...old,[context.key]:{...old[context.key],error:undefined,...state}}));}
@@ -218,28 +269,67 @@ export default function App() {
   useEffect(()=>{const handler=e=>{if(layoutSaver.current.hasPending()){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',handler);return()=>window.removeEventListener('beforeunload',handler);},[]);
   const notify=message=>{clearTimeout(toastTimer.current);setToast(message);toastTimer.current=setTimeout(()=>setToast(''),4000);};
   const refresh=useCallback(async (silent=false,projectId=currentProjectId)=>{
-    const seq=++refreshSequence.current;
+    const sequence=++refreshSequence.current;
     if(!silent)setLoading(true);
-    try {
-      const state=await api('state','GET',null,projectId);if(seq!==refreshSequence.current)return;
-      if(state.demo){const expired=!!currentProjectId;currentProjectId=null;setData(old=>old.demo?{...old,configured:true,database:true}:{...demoData(),configured:true,database:true});if(expired){resetProjectView();setModal(null);notify('登录已过期，请重新登录');}}
-      else {const audit=state.project?await api('audit','GET',null,state.project.id):{entries:[]};if(seq!==refreshSequence.current)return;currentProjectId=state.project?.id||null;setData({...state,entries:audit.entries});}
-      setConnection(true);return state;
-    } catch(e){
-      if(seq!==refreshSequence.current)return;
-      if(e.status===403&&projectId){
-        try {const state=await api('state','GET',null,null);const audit=state.project?await api('audit','GET',null,state.project.id):{entries:[]};if(seq!==refreshSequence.current)return;currentProjectId=state.project?.id||null;setData(state.demo?{...demoData(),configured:true,database:true}:{...state,entries:audit.entries});resetProjectView(state);setModal(null);setConnection(true);notify(state.demo?'登录已过期，请重新登录':'项目访问权限已变更，已切换至可访问的项目。');return state;}
-        catch(fallbackError){e=fallbackError;}
+    const readState=async id=>{
+      const state=await api('state','GET',null,id);
+      if(sequence!==refreshSequence.current)return;
+      if(!state||!Object.hasOwn(state,'user'))throw new Error('无法读取登录状态，请重试。');
+      if(!state.project)return {...state,entries:[]};
+      try {
+        const audit=await api('audit','GET',null,state.project.id);
+        return {...state,entries:audit.entries};
+      } catch(error) {
+        if(error.status===401||error.status===403)throw error;
+        const previous=dataRef.current;
+        const sameProject=previous.user?.id===state.user?.id&&previous.project?.id===state.project.id;
+        return {...state,entries:sameProject?previous.entries:[]};
       }
-      if(seq!==refreshSequence.current)return;
-      if(e.status===401){currentProjectId=null;setData({...demoData(),configured:true,database:true});resetProjectView();setModal(null);setConnection(true);notify('登录已过期，请重新登录');return {demo:true};}
-      setConnection(false);if(!silent&&e.status!==503)notify('服务连接失败，当前可以体验示例空间。');throw e;
+    };
+    function apply(state){
+      if(sequence!==refreshSequence.current||!state)return;
+      const previous=dataRef.current;
+      const next=state.user?state:EMPTY_WORKSPACE;
+      if(previous.user?.id!==next.user?.id) {
+        clearWorkspace();
+        if(!next.user)notify('登录已失效，请重新登录');
+      }else if(previous.project?.id!==next.project?.id){
+        resetProjectView();
+        setModal(null);
+      }
+      currentProjectId=next.project?.id||null;
+      dataRef.current=next;
+      setData(next);
+      setConnection(true);
+      return next;
     }
-    finally{if(seq===refreshSequence.current)setLoading(false);}
+    try {
+      try {
+        return apply(await readState(projectId));
+      } catch(error) {
+        if(sequence!==refreshSequence.current)return;
+        if(error.status!==403||!projectId)throw error;
+        const state=apply(await readState(null));
+        if(state?.user)notify('项目访问权限已变更，已切换至可访问的项目。');
+        return state;
+      }
+    } catch(error) {
+      if(sequence!==refreshSequence.current)return;
+      if(error.status===401)return apply(EMPTY_WORKSPACE);
+      setConnection(false);
+      throw error;
+    } finally {
+      if(sequence===refreshSequence.current)setLoading(false);
+    }
   },[]);
-  useEffect(()=>{refresh().catch(()=>{});return()=>clearTimeout(toastTimer.current);},[]);
-  useEffect(()=>{if(demo)localStorage.setItem('zhilian-demo-v1',JSON.stringify(data));},[data]);
-  useEffect(()=>{if(!demo){const timer=setInterval(()=>{if(!modal&&!busy&&!layoutSaver.current.hasPending())refresh(true).catch(()=>{});},20000);return()=>clearInterval(timer);}},[demo,modal,busy,refresh]);
+  useEffect(()=>{refresh().catch(()=>{});return()=>clearTimeout(toastTimer.current);},[refresh]);
+  useEffect(()=>{
+    if(!user)return;
+    const timer=setInterval(()=>{
+      if(!modal&&!busy&&!layoutSaver.current.hasPending())refresh(true).catch(()=>{});
+    },20000);
+    return()=>clearInterval(timer);
+  },[user?.id,modal,busy,refresh]);
   useEffect(()=>{function key(e){if((e.ctrlKey||e.metaKey)&&e.key==='k'){e.preventDefault();searchRef.current?.focus();}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[]);
   const record=(selectedKind==='entity'?entities:relations).find(r=>r.id===selected);
   function select(kind,id){setSelectedKind(kind);setSelected(id);setShowDetail(true);if(kind==='relation')setFocus(false);}
@@ -251,43 +341,47 @@ export default function App() {
   function deletionPreview(kind,record,nodes=allEntities,edges=allRelations){const descendants=kind==='entity'?descendantsOf(record.id,nodes):[],ids=new Set([record.id,...descendants.map(n=>n.id)]);return {type:'delete',kind,record,descendants,related:kind==='entity'?edges.filter(r=>ids.has(r.source)||ids.has(r.target)):[]};}
   async function openDelete(kind,record){if(!canEdit||deletingRef.current)return;try{await finishLayout();const current=dataRef.current,item=(kind==='entity'?current.entities:current.relations).find(n=>n.id===record.id);if(item)setModal(deletionPreview(kind,item,current.entities,current.relations));}catch(e){notify(e.message);}}
   function closeDelete(){if(!deletingRef.current)setModal(null);}
-  async function reloadDelete(){if(deletingRef.current)return;deletingRef.current=true;setBusy(true);try{const state=await refresh(true);if(!state||state.demo||state.project?.id!==data.project?.id||state.user?.role==='viewer'){setModal(null);return;}const item=(modal.kind==='entity'?state.entities:state.relations).find(r=>r.id===modal.record.id);if(!item){setModal(null);notify('这条记录已被其他成员删除');return;}setModal({...deletionPreview(modal.kind,item,state.entities,state.relations),revision:(modal.revision||0)+1});}finally{deletingRef.current=false;setBusy(false);}}
+  async function reloadDelete(){if(deletingRef.current)return;deletingRef.current=true;setBusy(true);try{const state=await refresh(true);if(!state?.user||state.project?.id!==data.project?.id||state.user?.role==='viewer'){setModal(null);return;}const item=(modal.kind==='entity'?state.entities:state.relations).find(r=>r.id===modal.record.id);if(!item){setModal(null);notify('这条记录已被其他成员删除');return;}setModal({...deletionPreview(modal.kind,item,state.entities,state.relations),revision:(modal.revision||0)+1});}finally{deletingRef.current=false;setBusy(false);}}
   async function deleteRecord(){
     if(!canEdit)throw new Error('当前项目仅有查看权限');
     if(deletingRef.current)return;
     deletingRef.current=true;setBusy(true);
     try {
       const {kind,record,related,descendants}=modal;
-      if(demo){
-        const removedEntities=new Set([record.id,...descendants.map(n=>n.id)]),removedRelations=kind==='entity'?related:[record],ids=new Set(removedRelations.map(r=>r.id)),t=new Date().toISOString();
-        const removed=[...(kind==='entity'?[{kind:'对象',record},...descendants.map(record=>({kind:'对象',record}))]:[]),...removedRelations.map(record=>({kind:'关系',record}))];
-        const audit=removed.map(({kind,record})=>({id:crypto.randomUUID(),at:t,actor:'本机试用者',action:'删除',kind,object_id:record.id,label:record.name||record.type,before:record,after:null}));
-        setData(d=>({...d,entities:kind==='entity'?d.entities.filter(n=>!removedEntities.has(n.id)):d.entities,relations:d.relations.filter(r=>!ids.has(r.id)),entries:[...audit,...d.entries]}));
-      }else await api((kind==='entity'?'entities':'relations')+'/'+record.id,'DELETE',{version:record.version,...(kind==='entity'?{relations:related.map(r=>({id:r.id,version:r.version})),descendants:descendants.map(n=>({id:n.id,version:n.version}))}:{})});
+      const snapshot = records=>records.map(({id,version})=>({id,version}));
+      const body = { version:record.version };
+      if(kind==='entity'){
+        body.relations=snapshot(related);
+        body.descendants=snapshot(descendants);
+      }
+      const table=kind==='entity'?'entities':'relations';
+      await api(table+'/'+record.id,'DELETE',body);
       setSelected(null);setSelectedKind('entity');setFocus(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setModal(null);
-      if(!demo){try{await refresh(true);}catch{notify('删除已完成，数据同步失败，请刷新页面');return;}}
+      try{await refresh(true);}catch{notify('删除已完成，数据同步失败，请刷新页面');return;}
       notify(kind==='entity'?`对象已删除${descendants.length?`，含 ${descendants.length} 个子图对象`:''}，同时删除 ${related.length} 条关系`:'关系已删除，两端对象已保留');
     }finally{deletingRef.current=false;setBusy(false);}
   }
   function openRelation(source=''){if(entities.length<2){notify('先创建至少两个对象，再建立关系。');return;}setModal({type:'relation',source});}
-  function demoSave(kind,input){
-    const {initial_relation,...recordInput}=input;
-    const key=kind==='entity'?'entities':'relations',t=new Date().toISOString();
-    const before=dataRef.current[key].find(n=>n.id===input.id);
-    if(initial_relation&&(kind!=='entity'||input.id||!entities.some(n=>n.id===initial_relation.source)||!initial_relation.type.trim()))throw new Error('请选择有效的起点对象并填写关系类型');
-    const saved={...before,...(kind==='entity'?{parent_id:before?parentOf(before):effectiveScope,has_subgraph:before?.has_subgraph||false}:{}),...recordInput,id:input.id||crypto.randomUUID().replaceAll('-','').slice(0,24),version:before?before.version+1:1,created_at:before?.created_at||t,updated_at:t};
-    if(kind==='entity'){
-      if(before&&parentOf(saved)!==parentOf(before))throw new Error('暂不支持将已有对象移动到其他图层');
-      if(!saved.has_subgraph&&allEntities.some(n=>parentOf(n)===saved.id))throw new Error('子图中还有对象，不能关闭子图');
-      if(parentOf(saved)&&!allEntities.some(n=>n.id===saved.parent_id&&n.has_subgraph))throw new Error('子图所属对象不存在或未启用子图');
-    }else{const source=allEntities.find(n=>n.id===saved.source),target=allEntities.find(n=>n.id===saved.target);if(!source||!target||parentOf(source)!==parentOf(target))throw new Error('关系两端必须在同一图层');}
-    if(kind==='entity'&&!before){saved.x=(entities.length%3)*310;saved.y=Math.floor(entities.length/3)*220;}
-    const entry={id:crypto.randomUUID(),at:t,actor:'本机试用者',action:before?'修改':'新增',kind:kind==='entity'?'对象':'关系',object_id:saved.id,label:saved.name||saved.type,before:before||null,after:saved};
-    const relation=initial_relation?{id:crypto.randomUUID().replaceAll('-','').slice(0,24),source:initial_relation.source,target:saved.id,type:initial_relation.type.trim(),role:'',owner:saved.owner||'本机试用者',status:'active',description:'',evidence:'',start_date:'',end_date:'',verified_at:t,version:1,created_at:t,updated_at:t}:null;
-    const relationEntry=relation?{id:crypto.randomUUID(),at:t,actor:'本机试用者',action:'新增',kind:'关系',object_id:relation.id,label:relation.type,before:null,after:relation}:null;
-    setData(d=>({...d,[key]:before?d[key].map(n=>n.id===saved.id?saved:n):[...d[key],saved],...(relation?{relations:[...d.relations,relation]}:{}),entity_types:kind==='entity'&&(!before||before.type!==saved.type)?[...new Set([...(d.entity_types||[]),saved.type.trim()])]:d.entity_types||[],relation_types:[...new Set([...(d.relation_types||[]),...(kind==='relation'&&(!before||before.type!==saved.type)?[saved.type.trim()]:[]),...(relation?[relation.type]:[])])],entries:[...(relationEntry?[relationEntry]:[]),entry,...d.entries]}));return saved;
+  async function save(kind,input,close=true) {
+    if(kind==='entity'&&input.id){
+      const {x,y,...attributes}=input;
+      input=attributes;
+    }
+    setBusy(true);
+    try{
+      const table=kind==='entity'?'entities':'relations';
+      const {record:saved}=await api(table+(input.id?'/'+input.id:''),input.id?'PUT':'POST',input);
+      await refresh(true);
+      if(input.initial_relation){
+        setTypes(prev=>prev===null?null:[...new Set([...prev,saved.type])]);
+        setOwner('');setSearch('');setReviewOnly(false);setPathIds(null);
+      }
+      if(kind!=='entity'||parentOf(saved)===effectiveScope)select(kind,saved.id);
+      if(close)setModal(null);
+      notify(input.initial_relation?'新对象已保存，已建立从起点对象到新对象的关系':'已保存，变更记录已更新');
+      return saved;
+    }finally{setBusy(false);}
   }
-  async function save(kind,input,close=true){if(kind==='entity'&&input.id){const {x,y,...attributes}=input;input=attributes;}setBusy(true);try{let saved;if(demo){saved=demoSave(kind,input);}else{const table=kind==='entity'?'entities':'relations';const res=await api(table+(input.id?'/'+input.id:''),input.id?'PUT':'POST',input);saved=res.record;await refresh(true);}if(input.initial_relation){setTypes(prev=>prev===null?null:[...new Set([...prev,saved.type])]);setOwner('');setSearch('');setReviewOnly(false);setPathIds(null);}if(kind!=='entity'||parentOf(saved)===effectiveScope)select(kind,saved.id);if(close)setModal(null);notify(input.initial_relation?'新对象已保存，已建立从起点对象到新对象的关系':demo?'已保存到本机示例空间':'已保存，变更记录已更新');return saved;}finally{setBusy(false);}}
   async function verify(kind,input){try{await save(kind,{...input,verified_at:new Date().toISOString()},false);}catch(e){notify(e.message);}}
   function queueLayout(positions){
     if(!canEdit)return;
@@ -298,39 +392,83 @@ export default function App() {
     layoutSaver.current.discard(layoutContext.key);delete graphViews.current[viewKey];
     // Remount the canvas after replacing its local position drafts.
     setLayoutStates(old=>({...old,[layoutContext.key]:{kind:'idle',revision:(old[layoutContext.key]?.revision||0)+1}}));
-    if(!demo)try{await refresh(true);}catch(e){notify(e.message);}
+    try{await refresh(true);}catch(e){notify(e.message);}
   }
   async function finishLayout(){await layoutSaver.current.flushAll();layoutSaver.current.discardUnauthorized();if(layoutSaver.current.hasPending())throw new Error('位置尚未保存，请先重试或重新加载');}
-  async function auth(f){setBusy(true);try{await finishLayout();const result=await api(modal.type==='register'?'register':'login','POST',f,null);currentProjectId=null;const state=await refresh(true,result.project?.id||null);resetProjectView(state);setModal(null);notify(modal.type==='register'?'注册成功，已创建你的项目':'已登录');}finally{setBusy(false);}}
-  async function openMembers(){if(demo){notify('注册或登录后，可以为项目添加协作者。');setModal({type:'register'});return;}if(!data.project){setModal({type:'projects'});return;}if(user.role!=='admin'){notify('成员管理需要当前项目的管理员权限。');return;}try{const res=await api('users');setUsers(res.users);setModal({type:'members'});}catch(e){notify(e.message);}}
+  async function auth(form) {
+    if(busy)return;
+    const registering=authMode==='register';
+    setBusy(true);
+    try{
+      const result=await api(registering?'register':'login','POST',form,null);
+      const state=await refresh(true,result.project?.id||null);
+      if(!state?.user)throw new Error('未能恢复登录，请确认浏览器允许本站使用 Cookie。');
+      notify(registering?'注册成功，已创建你的项目':'已登录');
+    }finally{setBusy(false);}
+  }
+  async function openMembers(){if(!data.project){setModal({type:'projects'});return;}if(user.role!=='admin'){notify('成员管理需要当前项目的管理员权限。');return;}try{const res=await api('users');setUsers(res.users);setModal({type:'members'});}catch(e){notify(e.message);}}
   async function updateMember(u,patch){setBusy(true);try{const pid=currentProjectId;await api('users/'+u.id,'PUT',patch);const state=await refresh(true);if(state?.project?.id===pid&&state.user?.role==='admin'){setUsers((await api('users')).users);}else{setUsers([]);setModal(null);notify('项目权限已更新');}}finally{setBusy(false);}}
   async function addMember(f){setBusy(true);try{await api('users','POST',f);setUsers((await api('users')).users);await refresh(true);}finally{setBusy(false);}}
-  async function logout(){try{await finishLayout();await api('logout','POST',{});currentProjectId=null;++refreshSequence.current;setData({...demoData(),configured:true});resetProjectView();setSelected('crm');setFocus(true);notify('已退出登录');}catch(e){notify(e.message);}}
-  function resetProjectView(state){layoutSaver.current.discardUnauthorized();setScopeId(null);graphViews.current={};setSelected(null);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(window.innerWidth>680);setUsers([]);setImportData(null);setImportError('');}
-  function openProjects(){setModal({type:demo?'register':'projects'});}
+  async function logout() {
+    if(busy)return;
+    setBusy(true);
+    try{
+      await layoutSaver.current.flushAll();
+      const unsaved=layoutSaver.current.hasPending();
+      await api('logout','POST',{},null);
+      ++refreshSequence.current;
+      currentProjectId=null;
+      dataRef.current=EMPTY_WORKSPACE;
+      setData(EMPTY_WORKSPACE);
+      setLoading(false);
+      setConnection(true);
+      clearWorkspace();
+      notify(unsaved?'已退出登录，未保存的位置已舍弃':'已退出登录');
+    }catch(e){notify(e instanceof TypeError?'暂时无法退出，请恢复网络后重试。':e.message);}
+    finally{setBusy(false);}
+  }
+  function resetProjectView(){layoutSaver.current.discardUnauthorized();setScopeId(null);graphViews.current={};setSelected(null);setSelectedKind('entity');setFocus(false);setDepth(1);setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setPathForm({source:'',target:''});setPathError('');setPage('graph');setShowDetail(window.innerWidth>680);setUsers([]);setImportData(null);setImportError('');}
+  function clearWorkspace(){
+    layoutSaver.current.clear();
+    resetProjectView();
+    setLayoutStates({});
+    setModal(null);
+    setAuthMode('login');
+  }
+  function openProjects(){setModal({type:'projects'});}
   async function switchProject(id){setBusy(true);try{await finishLayout();const state=await refresh(true,id);resetProjectView(state);setModal(null);notify('已切换项目');}catch(e){notify(e.message);}finally{setBusy(false);}}
   async function saveProject(f,id){setBusy(true);try{await finishLayout();const result=await api('projects'+(id?'/'+id:''),id?'PUT':'POST',f);const state=await refresh(true,result.project.id);resetProjectView(state);notify(id?'项目资料已更新':'项目已创建，仅你可访问');}finally{setBusy(false);}}
-  async function exportJSON(){try{const content=demo?{format:'zhilian-library',schema_version:2,exported_at:new Date().toISOString(),entities:allEntities,relations:allRelations}:await api('export');const url=URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='织联-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify('对象与关系已导出为 JSON');}catch(e){notify(e.message);}}
+  async function exportJSON(){try{await finishLayout();const content=await api('export');const url=URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='织联-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notify('对象与关系已导出为 JSON');}catch(e){notify(e.message);}}
   async function pickImport(e){const file=e.target.files[0];if(!file)return;setImportError('');setImportData(null);setModal({type:'import'});try{if(file.size>5_000_000)throw new Error('文件不能超过 5 MB');const d=JSON.parse(await file.text());if(d.format!=='zhilian-library'||![1,2].includes(d.schema_version)||!Array.isArray(d.entities)||!Array.isArray(d.relations))throw new Error('请选择织联导出的 JSON 文件（版本 1 或 2）');if(d.entities.length>2000||d.relations.length>10000)throw new Error('最多支持 2000 个对象、10000 条关系');const ids=new Set(d.entities.map(n=>n.id));if(ids.size!==d.entities.length||d.entities.some(n=>!n.id||!n.name||!n.type)||d.relations.some(r=>!ids.has(r.source)||!ids.has(r.target)||r.source===r.target))throw new Error('对象编号或关系引用不正确');if([...d.entities,...d.relations].some(n=>Object.hasOwn(n,'color')&&(typeof n.color!=='string'||n.color!==''&&!/^#[a-f0-9]{6}$/i.test(n.color))))throw new Error('颜色必须为空或六位十六进制色值');hierarchyOrder(d.entities);const imported=new Map(d.entities.map(n=>[n.id,n]));if(d.relations.some(r=>parentOf(imported.get(r.source))!==parentOf(imported.get(r.target))))throw new Error('关系两端必须在同一图层');setImportData(d);}catch(e){setImportError(e.message);}e.target.value='';}
-  async function doImport(){setBusy(true);try{if(demo){const map=new Map(importData.entities.map(n=>[n.id,crypto.randomUUID().replaceAll('-','').slice(0,24)]));const t=new Date().toISOString();setData(d=>({...d,entities:[...d.entities,...importData.entities.map(n=>({...n,parent_id:parentOf(n)?map.get(n.parent_id):null,has_subgraph:!!n.has_subgraph,id:map.get(n.id),version:1,created_at:t,updated_at:t}))],relations:[...d.relations,...importData.relations.map(r=>({...r,id:crypto.randomUUID().replaceAll('-','').slice(0,24),source:map.get(r.source),target:map.get(r.target),version:1,created_at:t,updated_at:t}))],entity_types:[...new Set([...(d.entity_types||[]),...importData.entities.map(n=>n.type.trim())])],relation_types:[...new Set([...(d.relation_types||[]),...importData.relations.map(r=>r.type.trim())])],entries:[{id:crypto.randomUUID(),at:t,actor:'本机试用者',action:'导入',kind:'空间',label:'关联信息',after:{对象数:map.size,关系数:importData.relations.length}},...d.entries]}));}else {await api('import','POST',importData);await refresh(true);}setModal(null);navigateScope(null);notify('已导入为新的对象和关系，子图层级已保留');}catch(e){setImportError(e.message);}finally{setBusy(false);}}
+  async function doImport(){
+    setBusy(true);
+    try{
+      await api('import','POST',importData);
+      await refresh(true);
+      setModal(null);
+      navigateScope(null);
+      notify('已导入为新的对象和关系，子图层级已保留');
+    }catch(e){setImportError(e.message);}
+    finally{setBusy(false);}
+  }
   function showPath(e){e.preventDefault();const path=findPath(pathForm.source,pathForm.target,entities,relations,includeEnded);if(!path){setPathError('这两个对象之间暂无可用的关联路径。');return;}setPathIds(path);setTypes(null);setOwner('');setReviewOnly(false);setFocus(false);setSearch('');setPage('graph');setSelected(null);setModal(null);notify(`找到 ${path.length-1} 步关联路径`);}
   const filteredNodes=entities.filter(n=>activeTypes.includes(n.type)&&(!owner||n.owner===owner)&&(!reviewOnly||needsReview(n,relations))&&(includeEnded||n.status==='active')&&[n.name,n.type,n.owner,n.description,...n.tags].join(' ').toLowerCase().includes(search.toLowerCase()));
   const filteredRelations=relations.filter(r=>activeTypes.includes(entities.find(n=>n.id===r.source)?.type)&&activeTypes.includes(entities.find(n=>n.id===r.target)?.type)&&(includeEnded||activeRelation(r))&&(!reviewOnly||isStale(r)||!r.owner)&&(!owner||r.owner===owner)&&[r.type,r.role,r.owner,entities.find(n=>n.id===r.source)?.name,entities.find(n=>n.id===r.target)?.name].join(' ').toLowerCase().includes(search.toLowerCase()));
   const reviewCount=entities.filter(n=>needsReview(n,relations)).length;
   const pages={graph:['关系图谱','把分散的信息，连接成清晰的上下文。'],entities:['对象目录','系统、账号、人员与更多对象，统一管理。'],relations:['关联关系','每条关联都有方向、依据与有效期。'],audit:['变更记录','查看谁在什么时间，修改了哪些信息。']};
-  return <div className="app-shell"><aside className="sidebar"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('graph');}}><span className="brand-mark"><span/><span/><span/></span><div><strong>织联</strong><small>RELATION LIBRARY</small></div></a><button className="workspace" onClick={openProjects} aria-label="切换或管理项目"><span className="workspace-symbol"><Folder size={15}/></span><div><b>{data.workspace}</b><small>{demo?'本机试用':data.project?.owned?'我的项目':'参与协作'}</small></div><ChevronDown size={13}/></button><div className="sidebar-label">工作空间</div><nav>{[[Network,'graph','关系图谱',null],[Boxes,'entities','对象目录',entities.length],[GitBranch,'relations','关联关系',relations.length],[History,'audit','变更记录',null]].map(([I,id,label,count])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}><I size={17}/><span>{label}</span>{count!==null&&<small>{count}</small>}</button>)}</nav>
+  if(!user)return <SignInPage mode={authMode} loading={loading} connected={connection} busy={busy}
+    onSubmit={auth} onMode={setAuthMode} onRetry={()=>refresh().catch(()=>{})} toast={toast}/>;
+  return <div className="app-shell"><aside className="sidebar"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('graph');}}><span className="brand-mark"><span/><span/><span/></span><div><strong>织联</strong><small>RELATION LIBRARY</small></div></a><button className="workspace" onClick={openProjects} aria-label="切换或管理项目"><span className="workspace-symbol"><Folder size={15}/></span><div><b>{data.workspace}</b><small>{!data.project||data.project.owned?'我的项目':'参与协作'}</small></div><ChevronDown size={13}/></button><div className="sidebar-label">工作空间</div><nav>{[[Network,'graph','关系图谱',null],[Boxes,'entities','对象目录',entities.length],[GitBranch,'relations','关联关系',relations.length],[History,'audit','变更记录',null]].map(([I,id,label,count])=><button key={id} className={page===id?'active':''} onClick={()=>setPage(id)}><I size={17}/><span>{label}</span>{count!==null&&<small>{count}</small>}</button>)}</nav>
     <div className="sidebar-divider"/><div className="sidebar-label">筛选对象<button className="icon-button" title="重置筛选" onClick={()=>{setTypes(null);setOwner('');setSearch('');setReviewOnly(false);setIncludeEnded(false);setPathIds(null);setFocus(false);}}><RefreshCw size={12}/></button></div><div className="type-filters">{allTypes.map(t=><button key={t} className={activeTypes.includes(t)?'checked':''} onClick={()=>setTypes(prev=>{const a=prev??projectTypes;return a.includes(t)?a.filter(x=>x!==t):[...a,t];})} aria-pressed={activeTypes.includes(t)}><span className="type-dot" style={{background:colorOf(t)}}/><span>{t}</span><small>{entities.filter(n=>n.type===t).length}</small><span className="check-box">{activeTypes.includes(t)&&<Check size={10}/>}</span></button>)}</div><label className="owner-filter"><span>负责人</span><select aria-label="筛选负责人" value={owner} onChange={e=>setOwner(e.target.value)}><option value="">所有负责人</option>{owners.map(o=><option key={o}>{o}</option>)}</select></label><button className={'review-filter '+(reviewOnly?'active':'')} onClick={()=>setReviewOnly(!reviewOnly)} aria-pressed={reviewOnly}><CircleHelp size={15}/><span>待核实信息</span><b>{reviewCount}</b></button><label className="include-filter"><input type="checkbox" checked={includeEnded} onChange={e=>setIncludeEnded(e.target.checked)}/><span>包含停用 / 已结束</span></label>
     <div className="sidebar-bottom"><button className="member-nav" onClick={openMembers}><Users size={16}/><span>项目成员</span><ArrowUpRight size={13}/></button><div className="connection"><i className={connection?'online':''}/>{connection?'PHP · MySQL 已连接':'数据库未连接'}{loading&&<LoaderCircle className="spin" size={12}/>}</div></div></aside>
-    <div className="main-shell"><header className="topbar"><div className="breadcrumb">工作空间 <ChevronRight size={13}/> <span>{pages[page][0]}</span></div><div className="topbar-actions"><label className="search"><Search size={16}/><input ref={searchRef} aria-label="搜索对象与关系" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索对象、负责人、标签…"/><kbd>Ctrl K</kbd>{search&&<button onClick={()=>setSearch('')} aria-label="清空搜索"><X size={13}/></button>}</label><button className="icon-button" title="刷新数据" onClick={()=>refresh().catch(e=>notify(e.message))}><RefreshCw size={17} className={loading?'spin':''}/></button><button className="project-top-button" onClick={openProjects} title="我的项目" aria-label="我的项目"><Folder size={16}/><span>{demo?'我的项目':data.project?.name||'我的项目'}</span></button>{user?<button className="user-chip" onClick={logout} title="退出登录" aria-label="退出登录"><span className="avatar small">{user.name[0]}</span><span>{user.name}</span><LogOut size={13}/></button>:<div className="auth-buttons"><button className="text-button" onClick={()=>setModal({type:'login'})}>登录</button><button className="button small primary" onClick={()=>setModal({type:'register'})}>注册<ArrowUpRight size={13}/></button></div>}</div></header>
+    <div className="main-shell"><header className="topbar"><div className="breadcrumb">工作空间 <ChevronRight size={13}/> <span>{pages[page][0]}</span></div><div className="topbar-actions"><label className="search"><Search size={16}/><input ref={searchRef} aria-label="搜索对象与关系" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索对象、负责人、标签…"/><kbd>Ctrl K</kbd>{search&&<button onClick={()=>setSearch('')} aria-label="清空搜索"><X size={13}/></button>}</label><button className="icon-button" title="刷新数据" onClick={()=>refresh().catch(e=>notify(e.message))}><RefreshCw size={17} className={loading?'spin':''}/></button><button className="project-top-button" onClick={openProjects} title="我的项目" aria-label="我的项目"><Folder size={16}/><span>{data.project?.name||'我的项目'}</span></button><button className="user-chip" disabled={busy} onClick={logout} title="退出登录" aria-label="退出登录"><span className="avatar small">{user.name[0]}</span><span>{user.name}</span><LogOut size={13}/></button></div></header>
     <div className="page-head"><div><div className="overline">CONNECT THE CONTEXT</div><h1>{scope&&page==='graph'?scope.name:pages[page][0]}<span className="head-dot"/></h1><p>{scope?`当前子图 · ${entities.length} 个对象，${relations.length} 条关系`:pages[page][1]}</p></div><div className="page-actions"><button className="button" onClick={exportJSON} disabled={!canEdit}><Download size={15}/><span>导出</span></button><button className="button" onClick={()=>importRef.current.click()} disabled={!canEdit} title="导入织联 JSON"><Upload size={15}/></button><button className="button" onClick={()=>openRelation(selectedKind==='entity'?selected:'')} disabled={!canEdit}><Link2 size={15}/>建立关系</button><button className="button primary" onClick={()=>openEntity()} disabled={!canEdit}><Plus size={16}/>新建对象</button><input type="file" accept=".json,application/json" ref={importRef} onChange={pickImport} hidden/></div></div>
-    {demo&&<div className="demo-banner"><span className="demo-pill">示例空间</span><span>先探索关联关系。这里的修改仅保存在当前浏览器。</span><button onClick={()=>setModal({type:'register'})}>注册并创建项目<ArrowUpRight size={13}/></button></div>}
     {page!=='audit'&&<div className="scope-bar">{scope&&<button className="scope-back" onClick={()=>navigateScope(parentOf(scope),scope.id)} title="返回上层" aria-label="返回上层"><ArrowLeft size={16}/></button>}<nav aria-label="图层路径"><button onClick={()=>navigateScope(null,trail[0]?.id)} aria-current={!scope?'page':undefined}><Network size={14}/><span>项目总览</span></button>{trail.map(n=><React.Fragment key={n.id}><ChevronRight size={13}/><button onClick={()=>navigateScope(n.id)} aria-current={n.id===effectiveScope?'page':undefined} title={n.name}><span>{n.name}</span></button></React.Fragment>)}</nav>{scope&&canEdit&&<button className="scope-properties" aria-label="对象属性" title="对象属性" onClick={()=>editRecord('entity',scope.id)}><Pencil size={14}/><span>对象属性</span></button>}</div>}
-    <div className="content-shell"><section className="workspace-content">{page==='graph'?<><div className="graph-toolbar"><div className="segmented"><button className={!focus?'active':''} onClick={()=>{setFocus(false);setPathIds(null);}}>{scope?'本层全图':'全局图谱'}</button><button className={focus?'active':''} onClick={()=>{if(selectedKind!=='entity'||!selected){notify('请先选择一个对象，再查看它的关联。');return;}setFocus(true);setPathIds(null);}}>局部关联</button></div>{focus&&<select className="depth-select" aria-label="关系层数" value={depth} onChange={e=>setDepth(Number(e.target.value))}><option value={1}>1 层关系</option><option value={2}>2 层关系</option><option value={3}>3 层关系</option></select>}<div className="toolbar-right">{pathIds?<button className="path-badge" onClick={()=>setPathIds(null)}><Route size={14}/>{pathIds.length-1} 步路径<X size={13}/></button>:<button className="text-button" onClick={()=>{setPathError('');setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});setModal({type:'path'});}}><Route size={15}/>查找路径</button>}<span className="toolbar-separator"/><button className="icon-button" title={showDetail?'收起详情':'显示详情'} onClick={()=>setShowDetail(!showDetail)}>{showDetail?<PanelRightClose size={17}/>:<PanelRightOpen size={17}/>}</button></div></div><ReactFlowProvider key={(data.project?.id||'demo')+':'+viewKey+':'+(layoutStates[layoutContext.key]?.revision||0)}><Graph entities={entities} relations={relations} childCounts={childCounts} viewStore={graphViews.current[viewKey]} isSubgraph={!!scope} onOpen={openNode} selected={selected} selectedKind={selectedKind} onSelect={select} onEdit={editRecord} focus={focus} depth={depth} includeEnded={includeEnded} search={search} types={activeTypes} owner={owner} reviewOnly={reviewOnly} pathIds={pathIds} showDetail={showDetail} canEdit={canEdit} onMove={queueLayout} saveState={layoutStates[layoutContext.key]} onRetry={()=>layoutSaver.current.flush(layoutContext.key)} onReload={reloadLayout}/></ReactFlowProvider><div className="graph-footer"><div className="legend">{allTypes.filter(t=>activeTypes.includes(t)).map(t=><span key={t}><i style={{background:colorOf(t)}}/>{t}</span>)}</div><span><i className="stale-dot"/>超过 90 天未核实</span></div></>:page==='entities'?<div className="list-page"><div className="list-heading"><span>{filteredNodes.length} 个对象</span><small>点击对象查看属性与关联</small></div><div className="table-wrap"><table><thead><tr><th>对象名称</th><th>类型</th><th>负责人</th><th>关联</th><th>最近核实</th><th>状态</th><th/></tr></thead><tbody>{filteredNodes.map(n=><tr key={n.id} className={selected===n.id?'selected':''} onClick={()=>select('entity',n.id)}><td><button className="table-object" onClick={()=>select('entity',n.id)}><span style={{color:n.color||colorOf(n.type)}}><IconOf type={n.type} size={17}/></span>{n.name}{n.has_subgraph&&<Layers size={14} aria-label="包含子图"/>}</button></td><td>{n.type}</td><td>{n.owner||'待补充'}</td><td>{relations.filter(r=>(r.source===n.id||r.target===n.id)&&activeRelation(r)).length}</td><td>{date(n.verified_at)}{isStale(n)&&<i className="stale-dot"/>}</td><td><span className={'status '+(n.status==='active'?'':'muted')}><i/>{statusNames[n.status]}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredNodes.length&&<div className="empty-small">暂无符合条件的对象</div>}</div>:page==='relations'?<div className="list-page"><div className="list-heading"><span>{filteredRelations.length} 条关系</span><small>起点 → 关系 → 终点</small></div><div className="table-wrap"><table><thead><tr><th>起点对象</th><th>关系</th><th>终点对象</th><th>维护人</th><th>状态</th><th/></tr></thead><tbody>{filteredRelations.map(r=><tr key={r.id} className={selected===r.id?'selected':''} onClick={()=>select('relation',r.id)}><td>{entities.find(n=>n.id===r.source)?.name}</td><td><button className="relationship-cell" onClick={()=>select('relation',r.id)}>{r.type}<ArrowRight size={13}/></button>{r.role&&<small className="cell-role">{r.role}</small>}</td><td>{entities.find(n=>n.id===r.target)?.name}</td><td>{r.owner||'待补充'}</td><td><span className={'status '+(!activeRelation(r)?'muted':'')}><i/>{activeRelation(r)?'有效':r.status==='ended'?'已结束':'未生效 / 已到期'}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredRelations.length&&<div className="empty-small">暂无符合条件的关系</div>}</div>:<div className="audit-page"><div className="list-heading"><span>最近 {entries.length} 条记录</span><small>保留修改前后的内容</small></div>{entries.filter(e=>[e.label,e.actor,e.action].join(' ').toLowerCase().includes(search.toLowerCase())).map(e=><AuditItem key={e.id} entry={e}/>)}{!entries.length&&<div className="audit-empty"><History size={30}/><h3>每一次更新，都有迹可循</h3><p>新增或修改对象、建立关系后，记录会出现在这里。</p></div>}</div>}</section>
-    {showDetail&&page!=='audit'&&<Detail kind={selectedKind} record={record} entities={entities} relations={relations} entries={entries} onSelect={select} onEdit={(kind,record)=>editRecord(kind,record.id)} onDelete={openDelete} onSubgraph={openSubgraph} childCount={childCounts[record?.id]||0} onClose={()=>setShowDetail(false)} onRelate={openRelation} onVerify={verify} canEdit={canEdit}/>}</div><footer className="app-footer"><span>织联 <span>·</span> 通用关联信息库</span><span>{demo?'示例数据，仅本机保存':`${user?.name} · ${roles[user?.role]} · 每 20 秒同步`}<span>·</span> React / PHP / MySQL</span></footer></div>
+    <div className="content-shell"><section className="workspace-content">{page==='graph'?<><div className="graph-toolbar"><div className="segmented"><button className={!focus?'active':''} onClick={()=>{setFocus(false);setPathIds(null);}}>{scope?'本层全图':'全局图谱'}</button><button className={focus?'active':''} onClick={()=>{if(selectedKind!=='entity'||!selected){notify('请先选择一个对象，再查看它的关联。');return;}setFocus(true);setPathIds(null);}}>局部关联</button></div>{focus&&<select className="depth-select" aria-label="关系层数" value={depth} onChange={e=>setDepth(Number(e.target.value))}><option value={1}>1 层关系</option><option value={2}>2 层关系</option><option value={3}>3 层关系</option></select>}<div className="toolbar-right">{pathIds?<button className="path-badge" onClick={()=>setPathIds(null)}><Route size={14}/>{pathIds.length-1} 步路径<X size={13}/></button>:<button className="text-button" onClick={()=>{setPathError('');setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});setModal({type:'path'});}}><Route size={15}/>查找路径</button>}<span className="toolbar-separator"/><button className="icon-button" title={showDetail?'收起详情':'显示详情'} onClick={()=>setShowDetail(!showDetail)}>{showDetail?<PanelRightClose size={17}/>:<PanelRightOpen size={17}/>}</button></div></div><ReactFlowProvider key={(data.project?.id||'no-project')+':'+viewKey+':'+(layoutStates[layoutContext.key]?.revision||0)}><Graph entities={entities} relations={relations} childCounts={childCounts} viewStore={graphViews.current[viewKey]} isSubgraph={!!scope} onOpen={openNode} selected={selected} selectedKind={selectedKind} onSelect={select} onEdit={editRecord} focus={focus} depth={depth} includeEnded={includeEnded} search={search} types={activeTypes} owner={owner} reviewOnly={reviewOnly} pathIds={pathIds} showDetail={showDetail} canEdit={canEdit} onMove={queueLayout} saveState={layoutStates[layoutContext.key]} onRetry={()=>layoutSaver.current.flush(layoutContext.key)} onReload={reloadLayout}/></ReactFlowProvider><div className="graph-footer"><div className="legend">{allTypes.filter(t=>activeTypes.includes(t)).map(t=><span key={t}><i style={{background:colorOf(t)}}/>{t}</span>)}</div><span><i className="stale-dot"/>超过 90 天未核实</span></div></>:page==='entities'?<div className="list-page"><div className="list-heading"><span>{filteredNodes.length} 个对象</span><small>点击对象查看属性与关联</small></div><div className="table-wrap"><table><thead><tr><th>对象名称</th><th>类型</th><th>负责人</th><th>关联</th><th>最近核实</th><th>状态</th><th/></tr></thead><tbody>{filteredNodes.map(n=><tr key={n.id} className={selected===n.id?'selected':''} onClick={()=>select('entity',n.id)}><td><button className="table-object" onClick={()=>select('entity',n.id)}><span style={{color:n.color||colorOf(n.type)}}><IconOf type={n.type} size={17}/></span>{n.name}{n.has_subgraph&&<Layers size={14} aria-label="包含子图"/>}</button></td><td>{n.type}</td><td>{n.owner||'待补充'}</td><td>{relations.filter(r=>(r.source===n.id||r.target===n.id)&&activeRelation(r)).length}</td><td>{date(n.verified_at)}{isStale(n)&&<i className="stale-dot"/>}</td><td><span className={'status '+(n.status==='active'?'':'muted')}><i/>{statusNames[n.status]}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredNodes.length&&<div className="empty-small">暂无符合条件的对象</div>}</div>:page==='relations'?<div className="list-page"><div className="list-heading"><span>{filteredRelations.length} 条关系</span><small>起点 → 关系 → 终点</small></div><div className="table-wrap"><table><thead><tr><th>起点对象</th><th>关系</th><th>终点对象</th><th>维护人</th><th>状态</th><th/></tr></thead><tbody>{filteredRelations.map(r=><tr key={r.id} className={selected===r.id?'selected':''} onClick={()=>select('relation',r.id)}><td>{entities.find(n=>n.id===r.source)?.name}</td><td><button className="relationship-cell" onClick={()=>select('relation',r.id)}>{r.type}<ArrowRight size={13}/></button>{r.role&&<small className="cell-role">{r.role}</small>}</td><td>{entities.find(n=>n.id===r.target)?.name}</td><td>{r.owner||'待补充'}</td><td><span className={'status '+(!activeRelation(r)?'muted':'')}><i/>{activeRelation(r)?'有效':r.status==='ended'?'已结束':'未生效 / 已到期'}</span></td><td><ChevronRight size={14}/></td></tr>)}</tbody></table></div>{!filteredRelations.length&&<div className="empty-small">暂无符合条件的关系</div>}</div>:<div className="audit-page"><div className="list-heading"><span>最近 {entries.length} 条记录</span><small>保留修改前后的内容</small></div>{entries.filter(e=>[e.label,e.actor,e.action].join(' ').toLowerCase().includes(search.toLowerCase())).map(e=><AuditItem key={e.id} entry={e}/>)}{!entries.length&&<div className="audit-empty"><History size={30}/><h3>每一次更新，都有迹可循</h3><p>新增或修改对象、建立关系后，记录会出现在这里。</p></div>}</div>}</section>
+    {showDetail&&page!=='audit'&&<Detail kind={selectedKind} record={record} entities={entities} relations={relations} entries={entries} onSelect={select} onEdit={(kind,record)=>editRecord(kind,record.id)} onDelete={openDelete} onSubgraph={openSubgraph} childCount={childCounts[record?.id]||0} onClose={()=>setShowDetail(false)} onRelate={openRelation} onVerify={verify} canEdit={canEdit}/>}</div><footer className="app-footer"><span>织联 <span>·</span> 通用关联信息库</span><span>{`${user?.name} · ${roles[user?.role]} · 每 20 秒同步`}<span>·</span> React / PHP / MySQL</span></footer></div>
     {modal?.type==='delete'&&<Modal title={'删除'+(modal.kind==='entity'?'对象':'关系')} subtitle="确认删除内容与影响范围。" onClose={closeDelete}><DeleteConfirm key={modal.revision||0} kind={modal.kind} record={modal.record} related={modal.related} descendants={modal.descendants} entities={allEntities} onDelete={deleteRecord} onReload={reloadDelete} onClose={closeDelete} busy={busy}/></Modal>}
     {modal?.type==='entity'&&<Modal title={modal.record?'编辑对象':'新建对象'} subtitle={modal.record?'编辑对象属性，子图内容和上层关系会保留。':scope?`新对象将创建在「${scope.name}」子图中。`:'任何需要记录的信息，都可以成为一个对象。'} onClose={()=>setModal(null)}><ObjectForm record={modal.record} parentId={effectiveScope} childCount={childCounts[modal.record?.id]||0} allTypes={allTypes} relationTypes={allRelationTypes} entities={entities} source={modal.source} onClose={()=>setModal(null)} busy={busy} onSave={f=>save('entity',f)}/></Modal>}
     {modal?.type==='relation'&&<Modal title={modal.record?'编辑关系':'建立关系'} subtitle="用一条有方向的关系，连接两个对象。" onClose={()=>setModal(null)}><RelationForm record={modal.record} relationTypes={allRelationTypes} entities={entities} source={modal.source} onClose={()=>setModal(null)} busy={busy} onSave={f=>save('relation',f)}/></Modal>}
-    {['register','login'].includes(modal?.type)&&<Modal key={modal.type} title={modal.type==='register'?'注册账号':'登录织联'} subtitle={modal.type==='register'?'建立你自己的项目，让关联信息各归其位。':'登录后继续管理你的项目。'} onClose={()=>setModal(null)}><AuthForm register={modal.type==='register'} connected={connection} busy={busy} onClose={()=>setModal(null)} onSubmit={auth} onMode={type=>setModal({type})}/></Modal>}
     {modal?.type==='projects'&&<Modal wide title="我的项目" subtitle="在不同项目间切换，每份关联信息都有自己的空间。" onClose={()=>setModal(null)}><ProjectManager projects={data.projects||[]} current={data.project} user={user} onSwitch={switchProject} onSave={saveProject} busy={busy}/></Modal>}
     {modal?.type==='path'&&<Modal title="查找关联路径" subtitle="双向查找两个对象之间最短的关联路径。箭头保留原始关系方向。" onClose={()=>setModal(null)}><form onSubmit={showPath}><div className="form-grid"><Field label="起点对象"><select required value={pathForm.source} onChange={e=>{setPathForm({...pathForm,source:e.target.value});setPathError('');}}><option value="">选择对象</option>{entities.map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select></Field><Field label="终点对象"><select required value={pathForm.target} onChange={e=>{setPathForm({...pathForm,target:e.target.value});setPathError('');}}><option value="">选择对象</option>{entities.filter(n=>n.id!==pathForm.source).map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select></Field></div>{pathError&&<p className="error" role="alert">{pathError}</p>}<div className="modal-footer"><button type="button" className="button" onClick={()=>setModal(null)}>取消</button><button className="button primary"><Route size={15}/>查找路径</button></div></form></Modal>}
     {modal?.type==='members'&&<Modal wide title="项目成员" subtitle={data.project?.name+' · 只管理当前项目的协作权限'} onClose={()=>setModal(null)}><MemberManager users={users} current={user} project={data.project} onSave={updateMember} onAdd={addMember} busy={busy}/></Modal>}

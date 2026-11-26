@@ -21,11 +21,6 @@ function create_project($db,$u,$data) {
   query($db,'INSERT INTO projects(id,owner_id,name,description,created_at,updated_at) VALUES(?,?,?,?,?,?)',[$id,$u['id'],$name,$desc,$t,$t]);
   query($db,"INSERT INTO project_members(project_id,user_id,role,active,created_at) VALUES(?,?,'admin',1,?)",[$id,$u['id'],$t]);
   log_change($db,$u,$id,'创建','项目',$id,$name,null,['name'=>$name,'description'=>$desc]);
-  if(!empty($data['with_demo'])) {
-    $seed=json_decode(file_get_contents(ROOT.'/seed.json'),true);$map=[];
-    foreach($seed['entities'] as $n) {$v=clean_entity($n);$map[$n['id']]=uid();$v=array_merge($v,['id'=>$map[$n['id']],'version'=>1,'created_at'=>$t,'updated_at'=>$t]);insert_entity($db,$v,$id);}
-    foreach($seed['relations'] as $r) {$r['source']=$map[$r['source']];$r['target']=$map[$r['target']];$v=array_merge(clean_relation($r,$db,$id),['id'=>uid(),'version'=>1,'created_at'=>$t,'updated_at'=>$t]);insert_relation($db,$v,$id);}
-  }
   return project_access($db,$u,$id);
 }
 function project_members($db,$project) {

@@ -1,6 +1,6 @@
 # 织联部署指南
 
-本文对应版本 1.3.0，包含本机试用、Ubuntu 24.04 团队部署、现有数据迁移与 GitHub 更新。服务器项目目录为 `/serverdata/wwwroot/links`，沿用已有 MySQL 8.0、Node.js、PHP 7.4 和 Nginx 环境，以及 `php7.inc` / `php7-handler`。本机已在 PHP 7.4.33 下通过接口验证；尚未连接你的目标服务器执行部署。
+本文对应版本 1.3.1，包含本机试用、Ubuntu 24.04 团队部署、现有数据迁移与 GitHub 更新。服务器项目目录为 `/serverdata/wwwroot/links`，沿用已有 MySQL 8.0、Node.js、PHP 7.4 和 Nginx 环境，以及 `php7.inc` / `php7-handler`。本机已在 PHP 7.4.33 下通过接口验证；尚未连接你的目标服务器执行部署。
 
 ## 1. 本机试用
 
@@ -31,7 +31,6 @@ powershell -ExecutionPolicy Bypass -File .\start-local.ps1
   backend/subgraphs.php    子图校验、删除范围与版本 5 迁移
   backend/layout.php       位置自动保存、并发校验与批量事务
   backend/schema.sql       数据表结构
-  backend/seed.json        示例数据
   backend/.env             服务器数据库配置
   backend/storage/         PHP 可写的注册 / 登录限流记录
 ```
@@ -171,6 +170,8 @@ chmod 640 backend/.env
 
 服务器的 `backend/.env` 设置 `SESSION_SECURE=1`，使会话 Cookie 通过 HTTPS 发送。本机 PHP 内置服务器的纯 HTTP 试用仍设置为 `0`。
 
+登录 Cookie 有效期为 365 天，访问时自动续期，退出会撤销当前会话。更新前仍有效的旧会话在第一次读取登录状态时会延长，已经过期的旧会话需要重新登录一次。此更新无需修改数据库表。
+
 证书续期后执行以下命令加载新证书；自动续期工具应配置相同的成功续期操作：
 
 ```bash
@@ -273,7 +274,7 @@ curl --fail https://relations.example.com/api/health
 curl --fail https://relations.example.com/api/state
 ```
 
-检查健康接口的 `database` 为 `true`，MySQL 版本为 8.0；HTTP 200 本身不表示数据库已连接。未登录的 `/api/state` 应返回 `demo: true`，不会返回他人的项目数据。
+检查健康接口的 `database` 为 `true`，MySQL 版本为 8.0；HTTP 200 本身不表示数据库已连接。未登录的 `/api/state` 应返回 `user: null`，网页应显示登录页。新账号和新项目初始为空。
 
 用浏览器注册后应自动登录并进入自己的项目。再用另一个账号验证：默认看不到第一个账号的项目；被添加为协作者后，只能访问所加入的项目。手机访问相同 HTTPS 地址即可使用。
 
@@ -295,7 +296,7 @@ curl --fail https://relations.example.com/api/state
 mysql --host=127.0.0.1 --user=zhilian --password --default-character-set=utf8mb4 zhilian < zhilian-backup.sql
 ```
 
-此导出命令不生成删表语句，配合上文应用账号的权限导入新空库；恢复到已有库应由数据库管理员另行处理。迁移期间暂停源站和目标站的写入，完成后在目标站重新登录。已有数据库不要直接覆盖；保留备份，先在独立库中验证。浏览器中的未登录示例数据不会进入 SQL 备份，需要另行导出 JSON。
+此导出命令不生成删表语句，配合上文应用账号的权限导入新空库；恢复到已有库应由数据库管理员另行处理。迁移期间暂停源站和目标站的写入，完成后在目标站重新登录。已有数据库不要直接覆盖；保留备份，先在独立库中验证。
 
 ## 4. 备份、升级与回退
 

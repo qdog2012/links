@@ -51,6 +51,26 @@ test('拖动结束自动触发保存，无需主动 flush',async()=>{
   saver.schedule(context,[change(80)]);
   assert.deepEqual(await completed,[change(80)]);
 });
+test('结束会话会清除待保存位置，忽略上一个会话仍在途的结果',async()=>{
+  let finish;
+  const saved=[], writes=[];
+  const saver=createLayoutSaver({
+    persist:async(c,positions)=>{
+      writes.push(positions);
+      return new Promise(resolve=>{finish=()=>resolve(positions);});
+    },
+    onSaved:(c,records)=>saved.push(records),
+  });
+  saver.schedule(context,[change(10)]);
+  const inFlight=saver.flush(context.key);
+  saver.schedule(context,[change(20)]);
+  saver.clear();
+  assert.equal(saver.hasPending(),false);
+  finish();
+  await inFlight;
+  assert.deepEqual(writes,[[change(10)]]);
+  assert.deepEqual(saved,[]);
+});
 test('仅发送移动的对象，坐标转换后刷新不漂移',()=>{
   assert.deepEqual(layoutChanges({a:{x:87,y:132},b:{x:174,y:66}},[{id:'a',x:0,y:0},{id:'b',x:200,y:100}]),[{id:'a',x:100,y:200,from:{x:0,y:0}}]);
   assert.deepEqual(layoutChanges({missing:{x:5,y:5}},[]),[]);

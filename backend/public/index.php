@@ -6,6 +6,8 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 const ROOT = __DIR__ . '/..';
+const SESSION_COOKIE = 'zhilian_session';
+const SESSION_LIFETIME = 365 * 86400;
 class ApiError extends Exception { public $status; public function __construct($message, $status=400) { parent::__construct($message); $this->status=$status; } }
 function reply($data, $status=200) { http_response_code($status); echo json_encode($data, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); exit; }
 function timestamp() { return gmdate('Y-m-d\TH:i:s\Z'); }
@@ -31,17 +33,52 @@ function migrate($db) {
   foreach(explode(';',file_get_contents(ROOT.'/schema.sql')) as $sql) if(trim($sql)) $db->exec($sql);
 }
 function public_user($u) { return array_intersect_key($u,array_flip(['id','username','name','role','active'])); }
-function current_user($db,$required=true,$role=null) {
-  $u=null;
-  if (!empty($_COOKIE['zhilian_session'])) $u=query($db,'SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1',[hash('sha256',$_COOKIE['zhilian_session']),time()])->fetch();
-  if($required && !$u) throw new ApiError('请先登录',401);
-  return $u;
+function session_token() {
+  $token = $_COOKIE[SESSION_COOKIE] ?? '';
+  return is_string($token) && preg_match('/^[a-f0-9]{64}$/D', $token) ? $token : '';
 }
-function make_session($db,$u,$env) {
-  $token=bin2hex(random_bytes(32));
-  query($db,'DELETE FROM sessions WHERE expires<?',[time()]);
-  query($db,'INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)',[hash('sha256',$token),$u['id'],time()+604800]);
-  setcookie('zhilian_session',$token,['expires'=>time()+604800,'path'=>'/','secure'=>($env['SESSION_SECURE']??'0')==='1','httponly'=>true,'samesite'=>'Strict']);
+function set_session_cookie($env, $token, $expires) {
+  setcookie(SESSION_COOKIE, $token, [
+    'expires' => $expires,
+    'path' => '/',
+    'secure' => ($env['SESSION_SECURE'] ?? '0') === '1',
+    'httponly' => true,
+    'samesite' => 'Strict',
+  ]);
+}
+function current_user($db, $required = true, $renewEnv = null) {
+  $token = session_token();
+  $now = time();
+  $user = $token === '' ? null : query($db,
+    'SELECT u.*, s.expires AS session_expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1',
+    [hash('sha256', $token), $now])->fetch();
+  if (!$user) {
+    if ($required) throw new ApiError('请先登录', 401);
+    return null;
+  }
+  // Renew at most once per day, including valid sessions issued before this upgrade.
+  if ($renewEnv !== null && $user['session_expires'] <= $now + SESSION_LIFETIME - 86400) {
+    $expires = $now + SESSION_LIFETIME;
+    $updated = query($db, 'UPDATE sessions SET expires=? WHERE token=? AND expires=?',
+      [$expires, hash('sha256', $token), $user['session_expires']]);
+    if ($updated->rowCount() === 1) set_session_cookie($renewEnv, $token, $expires);
+  }
+  unset($user['session_expires']);
+  return $user;
+}
+function revoke_current_session($db) {
+  $token = session_token();
+  if ($token !== '') query($db, 'DELETE FROM sessions WHERE token=?', [hash('sha256', $token)]);
+}
+function make_session($db, $user) {
+  $now = time();
+  $token = bin2hex(random_bytes(32));
+  $expires = $now + SESSION_LIFETIME;
+  revoke_current_session($db);
+  query($db, 'DELETE FROM sessions WHERE expires<=?', [$now]);
+  query($db, 'INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)',
+    [hash('sha256', $token), $user['id'], $expires]);
+  return [$token, $expires];
 }
 function log_change($db,$u,$project,$action,$kind,$id,$label,$before=null,$after=null) {
   query($db,'INSERT INTO audit(project_id,at,actor_id,actor,action,kind,object_id,label,before_json,after_json) VALUES(?,?,?,?,?,?,?,?,?,?)',

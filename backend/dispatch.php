@@ -26,25 +26,38 @@ try {
     $username=trim($data['username']);if(query($db,'SELECT 1 FROM users WHERE username=?',[$username])->fetch())throw new ApiError('登录账号已存在，请换一个或直接登录',409);
     $id=uid();query($db,"INSERT INTO users(id,username,name,password,role,active,created_at) VALUES(?,?,?,?,'editor',1,?)",[$id,$username,trim($data['name']),password_hash($data['password'],PASSWORD_DEFAULT),timestamp()]);
     $u=query($db,'SELECT * FROM users WHERE id=?',[$id])->fetch();
-    $p=create_project($db,$u,['name'=>$data['project_name']??($data['workspace']??($u['name'].'的项目')),'description'=>'个人关联信息库','with_demo'=>!empty($data['with_demo'])]);
-    make_session($db,$u,$env);$db->commit();reply(['user'=>public_user($u),'project'=>$p]);
+    $p=create_project($db,$u,['name'=>$data['project_name']??($data['workspace']??($u['name'].'的项目')),'description'=>'个人关联信息库']);
+    [$token,$expires]=make_session($db,$u);
+    $db->commit();
+    set_session_cookie($env,$token,$expires);
+    reply(['user'=>public_user($u),'project'=>$p]);
   }
   if($method==='POST'&&$path==='/api/login') {
     $rate=throttle('login');$u=query($db,'SELECT * FROM users WHERE username=? AND active=1',[string_field($data,'username',80)])->fetch();
     if(!$u||!password_verify((string)($data['password']??''),$u['password']))throw new ApiError('账号或密码不正确',401);
-    clear_throttle($rate);$db->beginTransaction();make_session($db,$u,$env);$db->commit();reply(['user'=>public_user($u)]);
+    clear_throttle($rate);
+    $db->beginTransaction();
+    [$token,$expires]=make_session($db,$u);
+    $db->commit();
+    set_session_cookie($env,$token,$expires);
+    reply(['user'=>public_user($u)]);
+  }
+  if($method==='POST'&&$path==='/api/logout') {
+    revoke_current_session($db);
+    set_session_cookie($env,'',1);
+    reply(['ok'=>true]);
   }
   if($method==='GET'&&$path==='/api/state') {
-    $u=current_user($db,false);if(!$u)reply(['user'=>null,'configured'=>true,'registration'=>true,'demo'=>true,'database'=>true,'entity_types'=>[],'relation_types'=>[]]);
+    $u=current_user($db,false,$env);
+    if(!$u)reply(['user'=>null,'database'=>true]);
     $list=project_list($db,$u);
     $entityTypes=entity_type_options($db,$u);
     $relationTypes=relation_type_options($db,$u);
-    if(!$list)reply(['user'=>public_user($u),'projects'=>[],'project'=>null,'workspace'=>'我的项目','entities'=>[],'relations'=>[],'demo'=>false,'database'=>true,'entity_types'=>$entityTypes,'relation_types'=>$relationTypes]);
+    if(!$list)reply(['user'=>public_user($u),'projects'=>[],'project'=>null,'workspace'=>'我的项目','entities'=>[],'relations'=>[],'database'=>true,'entity_types'=>$entityTypes,'relation_types'=>$relationTypes]);
     $p=project_access($db,$u);$public=public_user($u);$public['role']=$p['role'];
-    reply(['user'=>$public,'projects'=>$list,'project'=>$p,'workspace'=>$p['name'],'demo'=>false,'configured'=>true,'database'=>true,'entity_types'=>$entityTypes,'relation_types'=>$relationTypes,'entities'=>all_records($db,'entities',$p['id']),'relations'=>all_records($db,'relations',$p['id'])]);
+    reply(['user'=>$public,'projects'=>$list,'project'=>$p,'workspace'=>$p['name'],'database'=>true,'entity_types'=>$entityTypes,'relation_types'=>$relationTypes,'entities'=>all_records($db,'entities',$p['id']),'relations'=>all_records($db,'relations',$p['id'])]);
   }
   $u=current_user($db);
-  if($method==='POST'&&$path==='/api/logout') {query($db,'DELETE FROM sessions WHERE token=?',[hash('sha256',$_COOKIE['zhilian_session']??'')]);setcookie('zhilian_session','',['expires'=>1,'path'=>'/','httponly'=>true,'samesite'=>'Strict']);reply(['ok'=>true]);}
   if($path==='/api/projects') {
     if($method==='GET')reply(['projects'=>project_list($db,$u)]);
     if($method!=='POST')throw new ApiError('请求方法不支持',405);

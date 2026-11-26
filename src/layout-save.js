@@ -28,9 +28,11 @@ export function createLayoutSaver({persist,onSaved=()=>{},onState=()=>{},delay=3
         const batch=[...g.pending.values()];g.pending.clear();onState(g.context,{kind:'saving'});
         try {
           const records=await persist(g.context,batch);
+          if(groups.get(key)!==g)return;
           for(const n of records){const next=g.pending.get(n.id);if(next)g.pending.set(n.id,{...next,from:{x:n.x,y:n.y}});}
           onSaved(g.context,records);
         } catch(error) {
+          if(groups.get(key)!==g)return;
           g.error=error;
           for(const p of batch){const next=g.pending.get(p.id);g.pending.set(p.id,{...p,...next,from:p.from});}
           clearTimeout(g.timer);g.timer=null;onState(g.context,{kind:'error',error});return;
@@ -41,5 +43,9 @@ export function createLayoutSaver({persist,onSaved=()=>{},onState=()=>{},delay=3
     return g.running;
   }
   function discard(key){const g=groups.get(key);if(g&&!g.running){clearTimeout(g.timer);g.pending.clear();g.error=null;onState(g.context,{kind:'idle'});}}
-  return {schedule,flush,async flushAll(){for(const key of groups.keys())await flush(key);},hasPending(key){const selected=key?[groups.get(key)].filter(Boolean):[...groups.values()];return selected.some(g=>g.pending.size||g.running);},discard,discardUnauthorized(){for(const [key,g] of groups)if([401,403].includes(g.error?.status))discard(key);}};
+  function clear(){
+    for(const group of groups.values())clearTimeout(group.timer);
+    groups.clear();
+  }
+  return {schedule,flush,clear,async flushAll(){for(const key of groups.keys())await flush(key);},hasPending(key){const selected=key?[groups.get(key)].filter(Boolean):[...groups.values()];return selected.some(g=>g.pending.size||g.running);},discard,discardUnauthorized(){for(const [key,g] of groups)if([401,403].includes(g.error?.status))discard(key);}};
 }

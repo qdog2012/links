@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { neighborhood, findPath, activeRelation, needsReview, demoData } from '../src/model.js';
+import { neighborhood, findPath, activeRelation, needsReview } from '../src/model.js';
 const nodes=['a','b','c','d','e'].map(id=>({id}));
 const links=[{source:'a',target:'b',status:'active'},{source:'b',target:'c',status:'active'},{source:'c',target:'a',status:'active'},{source:'c',target:'d',status:'ended'}];
 test('局部关联按层数遍历，循环不会产生重复对象',()=>{
@@ -27,9 +27,4 @@ test('待核实包含无负责人、超期与孤立对象',()=>{
   assert.equal(needsReview({...base,owner:''},links),true);
   assert.equal(needsReview({...base,verified_at:'2000-01-01'},links),true);
   assert.equal(needsReview({...base,id:'e'},links),true);
-});
-test('示例数据的所有关系均指向存在的独立对象',()=>{
-  const {entities,relations}=demoData();const ids=new Set(entities.map(n=>n.id));
-  assert.equal(ids.size,entities.length);
-  assert.ok(relations.every(r=>ids.has(r.source)&&ids.has(r.target)&&r.source!==r.target));
 });

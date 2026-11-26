@@ -6,20 +6,24 @@ if(!url)throw new Error('Set ZHILIAN_TEST_URL to a PHP service using a dedicated
 const suffix=crypto.randomBytes(5).toString('hex'), password=crypto.randomBytes(24).toString('hex');
 let count=0;
 function check(ok,label){assert.ok(ok,label);count++;console.log('PASS '+label);}
-function client(){let cookie='';let project=null;return {setProject(id){project=id;},async request(path,method='GET',body,override){const pid=override===undefined?project:override;const res=await fetch(url+'/api/'+path,{method,headers:{'Content-Type':'application/json','X-Zhilian-Request':'1',...(cookie?{Cookie:cookie}:{}),...(pid?{'X-Project-Id':pid}:{})},...(body?{body:JSON.stringify(body)}:{})});const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return{status:res.status,body:await res.json()};}};}
+function client(cookie=''){let project=null;return {getCookie(){return cookie;},setProject(id){project=id;},async request(path,method='GET',body,override){const pid=override===undefined?project:override;const res=await fetch(url+'/api/'+path,{method,headers:{'Content-Type':'application/json','X-Zhilian-Request':'1',...(cookie?{Cookie:cookie}:{}),...(pid?{'X-Project-Id':pid}:{})},...(body?{body:JSON.stringify(body)}:{})});const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];return{status:res.status,body:await res.json(),cookieHeader:set};}};}
 const alice=client(),bob=client(),carol=client(),guest=client();
 const usernameA='alice_'+suffix,usernameB='bob_'+suffix,usernameC='carol_'+suffix;
-let r=await guest.request('state');check(r.body.demo&&!r.body.entities&&!r.body.projects,'未登录不返回项目数据');
+let r=await guest.request('state');check(r.body.user===null&&!('demo' in r.body)&&!r.body.entities&&!r.body.projects,'未登录不返回示例或项目数据');
 r=await alice.request('register','POST',{username:usernameA,name:'测试甲',password,password_confirmation:password,project_name:'甲的默认项目',with_demo:true});check(r.status===200,'自助注册并自动登录');
 const pA=r.body.project.id,idA=r.body.user.id;alice.setProject(pA);
 check(r.body.project.owner_id===idA&&r.body.project.role==='admin','注册用户拥有自己的默认项目');
+const cookieAtRegistration=alice.getCookie();
+const cookieLifetime=Number(r.cookieHeader?.match(/\bMax-Age=(\d+)\b/i)?.[1]);
+check(cookieLifetime>=365*86400-5&&cookieLifetime<=365*86400&&/; HttpOnly\b/i.test(r.cookieHeader)&&/; SameSite=Strict\b/i.test(r.cookieHeader),'注册设置一年期的 HttpOnly 持久 Cookie');
+check((await client(cookieAtRegistration).request('state')).body.user?.id===idA,'只用浏览器已有 Cookie 即可恢复登录');
 r=await bob.request('register','POST',{username:usernameB,name:'测试乙',password,project_name:'乙的默认项目'});check(r.status===200,'已有用户后仍可自助注册');
 const pB=r.body.project.id,idB=r.body.user.id;bob.setProject(pB);
 await carol.request('register','POST',{username:usernameC,name:'测试丙',password,project_name:'丙的默认项目'});
-let stateA=(await alice.request('state')).body,stateB=(await bob.request('state')).body;
-check(stateA.entity_types.length===0&&stateB.entity_types.length===0,'新用户的类型记录为空，项目示例不预填个人类型');
-check(stateA.relation_types.length===0&&stateB.relation_types.length===0,'新用户关系类型为空，示例关系不预填个人建议');
-check(stateA.entities.length===13&&stateA.relations.length===15,'示例数据仅加载到注册用户的项目');
+const stateA=(await alice.request('state')).body,stateB=(await bob.request('state')).body;
+check(stateA.entity_types.length===0&&stateB.entity_types.length===0,'新用户的类型记录为空');
+check(stateA.relation_types.length===0&&stateB.relation_types.length===0,'新用户的关系类型记录为空');
+check(stateA.entities.length===0&&stateA.relations.length===0,'注册只创建空项目，旧版 with_demo 参数不再添加数据');
 check(stateB.entities.length===0&&stateB.relations.length===0&&stateB.projects.every(p=>p.id!==pA),'其他用户无法看到甲的项目');
 check((await guest.request('register','POST',{username:usernameA,name:'重复',password,project_name:'重复'})).status===409,'重复账号被拒绝');
 check((await guest.request('register','POST',{username:'short_'+suffix,name:'短密码',password:'123',project_name:'无效'})).status===400,'短密码注册被拒绝');
@@ -33,20 +37,20 @@ for(const [label,patch] of [
   ['超过 80 字的项目名称',{project_name:'x'.repeat(81)}]
 ])check((await guest.request('register','POST',{username:'invalid_'+suffix,name:'无效输入',password,project_name:'无效',...patch})).status===400,label+'被明确拒绝');
 for(const path of ['state','audit','export','users'])check((await bob.request(path,'GET',null,pA)).status===403,'跨项目读取 '+path+' 被拒绝');
-const nA=stateA.entities[0];
+const nA=(await alice.request('entities','POST',{name:'甲的系统',type:'系统'})).body.record;
 check((await bob.request('entities/'+nA.id,'PUT',{...nA,name:'非法覆盖'})).status===404,'其他项目的对象编号不能用于修改');
 check((await bob.request('entities','POST',{name:'非法创建',type:'系统'},pA)).status===403,'未加入项目不能新建对象');
 r=await bob.request('entities','POST',{name:'乙的资源',type:'资源',owner:'测试乙'});check(r.status===200,'用户可以维护自己的项目');const nB=r.body.record;
-check((await bob.request('state')).body.entity_types.includes('资源')&&(await alice.request('state')).body.entity_types.length===0,'新建类型只归属于实际操作用户');
+check((await bob.request('state')).body.entity_types.includes('资源')&&!(await alice.request('state')).body.entity_types.includes('资源'),'新建类型只归属于实际操作用户');
 check((await bob.request('relations','POST',{source:nB.id,target:nA.id,type:'跨项目关联'})).status===400,'关系两端必须属于同一项目');
-r=await alice.request('projects','POST',{name:'甲的第二个项目',description:'独立记录'});check(r.status===200,'同一用户可以创建多个项目');const pA2=r.body.project.id;
+r=await alice.request('projects','POST',{name:'甲的第二个项目',description:'独立记录',with_demo:true});check(r.status===200,'同一用户可以创建多个项目');const pA2=r.body.project.id;
 check((await alice.request('state','GET',null,pA2)).body.entities.length===0,'新项目不混入原项目数据');
 check((await bob.request('projects/'+pA2,'PUT',{name:'非法改名',description:''})).status===403,'其他用户无法修改项目资料');
 check((await alice.request('projects/'+pA2,'PUT',{name:'甲的归档资料',description:'项目资料已修改'})).status===200,'创建者可以修改项目资料');
 let projects=(await alice.request('projects')).body.projects;check(projects.filter(p=>p.owner_id===idA).length===2,'我的项目列表列出多个自建项目');
 check((await alice.request('users','POST',{username:usernameB,role:'viewer'})).status===200,'项目管理员添加已注册用户为查看者');
 check((await alice.request('users','POST',{username:'missing_'+suffix,role:'editor'})).status===400,'未注册账号不能被添加');
-check((await bob.request('state','GET',null,pA)).body.entities.length===13,'受邀成员可读取当前协作项目');
+check((await bob.request('state','GET',null,pA)).body.entities.some(n=>n.id===nA.id),'受邀成员可读取当前协作项目');
 check((await bob.request('state','GET',null,pA)).body.projects.every(p=>p.id!==pA2),'协作者不能看到创建者的其他项目');
 check((await bob.request('entities','POST',{name:'无权写入',type:'系统'},pA)).status===403,'协作查看者不能写入');
 check((await bob.request('export','GET',null,pA)).status===403,'协作查看者不能批量导出');
@@ -74,7 +78,11 @@ check(auditA.every(e=>e.project_id===pA)&&auditB.every(e=>e.project_id===pB),'�
 check(auditA.some(e=>e.object_id===nA.id&&e.before?.description!==e.after?.description),'变更记录保存前后快照');
 const exportA=(await alice.request('export')).body;check(exportA.project_name==='甲的默认项目'&&!exportA.entities.some(n=>n.id===nB.id),'导出只包含当前项目内容');
 check((await carol.request('state','GET',null,pA)).status===403,'第三个注册用户仍无权访问');
-await alice.request('logout','POST',{});check((await alice.request('audit')).status===401,'退出后项目接口需重新登录');
+const previousCookie=alice.getCookie();
+r=await alice.request('logout','POST',{});
+check(r.status===200&&/\bMax-Age=0\b/i.test(r.cookieHeader),'退出时浏览器 Cookie 被清除');
+check((await client(previousCookie).request('audit')).status===401,'退出后旧 Cookie 在服务器上失效');
+check((await client(previousCookie).request('logout','POST',{})).status===200,'重复退出可安全清理浏览器 Cookie');
 check((await alice.request('login','POST',{username:usernameA,password})).status===200,'注册账号可再次登录');
 check((await alice.request('projects')).body.projects.length===2,'再次登录后保留全部个人项目');
 const initialBefore=(await alice.request('state')).body,auditBefore=(await alice.request('audit')).body.entries.length;
@@ -125,7 +133,7 @@ check(r.status===200&&(await bob.request('state')).body.entity_types.includes(ed
 r=await alice.request('import','POST',{format:'zhilian-library',schema_version:1,entities:[{id:'imported',name:'导入对象',type:importedType}],relations:[]});
 check(r.status===200&&(await alice.request('state')).body.entity_types.includes(importedType),'成功导入的类型归属于执行导入的用户');
 await alice.request('logout','POST',{});
-check((await guest.request('state')).body.entity_types.length===0,'未登录时不返回任何账号的类型记录');
+check(!('entity_types' in (await guest.request('state')).body),'未登录时不返回任何账号的类型记录');
 await alice.request('login','POST',{username:usernameA,password});
 check((await alice.request('state')).body.entity_types.includes(ownType),'类型记录重新登录后仍然保留');
 
@@ -158,7 +166,7 @@ check(!(await alice.request('state')).body.relation_types.includes(importedRelat
 check((await alice.request('import','POST',relationImport)).status===200&&(await alice.request('state')).body.relation_types.includes(importedRelationType),'成功导入的关系类型归属导入用户');
 check(!(await bob.request('state')).body.relation_types.includes(importedRelationType),'导入不向协作者登记关系类型');
 await alice.request('logout','POST',{});
-check((await guest.request('state')).body.relation_types.length===0,'未登录时不泄露任何账号的关系类型');
+check(!('relation_types' in (await guest.request('state')).body),'未登录时不泄露任何账号的关系类型');
 await alice.request('login','POST',{username:usernameA,password});
 check((await alice.request('state')).body.relation_types.includes(ownRelationType),'个人关系类型重新登录后保留');
 
