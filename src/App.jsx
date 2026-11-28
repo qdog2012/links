@@ -40,6 +40,7 @@ function ObjectNode({data,selected}) {
   </div>;
 }
 const nodeTypes={object:ObjectNode};
+const flowOptions={hideAttribution:true};
 function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,onOpen,onEdit,focus,depth,includeEnded,search,types,owner,reviewOnly,pathIds,showDetail,canEdit,onMove,onDragStart,viewStore,isSubgraph,saveState,onRetry,onReload,arrangeOpen,onAskArrange,onCloseArrange}) {
   const flow=useReactFlow();
   const {setNodes}=flow;
@@ -146,7 +147,7 @@ function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,on
       onNodeDragStart={beginDrag} onNodeDragStop={()=>{viewStore.dragging=false;}} autoPanOnNodeDrag={false}
       defaultViewport={initialViewport} onMoveEnd={(_,viewport)=>{viewStore.viewport=viewport;}}
       zoomOnDoubleClick={false} minZoom={.2} maxZoom={1.8} nodesConnectable={false}
-      deleteKeyCode={null} selectionKeyCode={null} attributionPosition="top-right">
+      deleteKeyCode={null} selectionKeyCode={null} proOptions={flowOptions}>
       <Background color="#d5d9d0" gap={22} size={1}/>
       <Controls showInteractive={false}/>
     </ReactFlow>
@@ -169,20 +170,21 @@ function Graph({entities,relations,childCounts,selected,selectedKind,onSelect,on
       </Modal>, document.body)}
   </div>;
 }
-function WorkspaceActions({compact=false,canEdit,onExport,onImport,onRelate,onNew}) {
-  return <div className={compact?'workspace-actions graph-tools':'workspace-actions page-actions'} aria-label="项目操作" role="group">
-    <button className="button action-export" onClick={onExport} disabled={!canEdit} title="导出" aria-label="导出">
+function WorkspaceActions({pathButton,canEdit,onExport,onImport,onRelate,onNew}) {
+  const exportButton=<button className="button action-export" onClick={onExport} disabled={!canEdit} title="导出" aria-label="导出">
       <Download size={15}/><span>导出</span>
-    </button>
-    <button className="button" onClick={onImport} disabled={!canEdit} title="导入织联 JSON" aria-label="导入织联 JSON">
-      <Upload size={15}/>
-    </button>
-    <button className="button" onClick={onRelate} disabled={!canEdit} title="建立关系" aria-label="建立关系">
+    </button>;
+  const importButton=<button className="button" onClick={onImport} disabled={!canEdit} title="导入织联 JSON" aria-label="导入织联 JSON">
+      <Upload size={15}/>{pathButton&&<span>导入</span>}
+    </button>;
+  const relationButton=<button className="button" onClick={onRelate} disabled={!canEdit} title="建立关系" aria-label="建立关系">
       <Link2 size={15}/><span>建立关系</span>
-    </button>
-    <button className="button primary" onClick={onNew} disabled={!canEdit} title="新建对象" aria-label="新建对象">
-      <Plus size={16}/><span>新建对象</span>
-    </button>
+    </button>;
+  const newButton=<button className={pathButton?'button':'button primary'} onClick={onNew} disabled={!canEdit} title="新建对象" aria-label="新建对象">
+      <Plus size={15}/><span>新建对象</span>
+    </button>;
+  return <div className={pathButton?'graph-tools':'page-actions'} aria-label="项目操作" role="group">
+    {pathButton?<>{newButton}{relationButton}{pathButton}{importButton}{exportButton}</>:<>{exportButton}{importButton}{relationButton}{newButton}</>}
   </div>;
 }
 
@@ -575,6 +577,14 @@ export default function App() {
     onRelate:()=>openRelation(selectedKind==='entity'?selected:''),
     onNew:()=>openEntity(),
   };
+  function openPath(){
+    setPathError('');
+    setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});
+    setModal({type:'path'});
+  }
+  const pathButton=pathIds
+    ? <button className="button" aria-label="退出路径查看" title={`${pathIds.length-1} 步路径，点击退出`} onClick={()=>setPathIds(null)}><X size={15}/><span>{pathIds.length-1} 步路径</span></button>
+    : <button className="button" aria-label="查找路径" title="查找路径" onClick={openPath}><Route size={15}/><span>查找路径</span></button>;
   const scopedHeader=scope&&page!=='audit';
   if(!user)return <SignInPage mode={authMode} loading={loading} connected={connection} busy={busy}
     onSubmit={auth} onMode={setAuthMode} onRetry={()=>refresh().catch(()=>{})} toast={toast}/>;
@@ -609,13 +619,10 @@ export default function App() {
         {focus&&<select className="depth-select" aria-label="关系层数" value={depth} onChange={e=>setDepth(Number(e.target.value))}><option value={1}>1 层关系</option><option value={2}>2 层关系</option><option value={3}>3 层关系</option></select>}
       </div>
       <div className="toolbar-right">
-        {pathIds?<button className="path-badge" aria-label="退出路径查看" title="退出路径查看" onClick={()=>setPathIds(null)}><Route size={14}/><span>{pathIds.length-1} 步路径</span><X size={13}/></button>
-          :<button className="text-button" aria-label="查找路径" title="查找路径" onClick={()=>{setPathError('');setPathForm({source:selectedKind==='entity'?selected||'':'',target:''});setModal({type:'path'});}}><Route size={15}/><span>查找路径</span></button>}
+        <WorkspaceActions pathButton={pathButton} {...workspaceActions}/>
         <button className="icon-button" aria-label={showDetail?'收起详情':'显示详情'} title={showDetail?'收起详情':'显示详情'} onClick={()=>setShowDetail(!showDetail)}>
           {showDetail?<PanelRightClose size={17}/>:<PanelRightOpen size={17}/>}
         </button>
-        <span className="toolbar-separator" aria-hidden="true"/>
-        <WorkspaceActions compact {...workspaceActions}/>
       </div>
     </div>
     <ReactFlowProvider key={(data.project?.id||'no-project')+':'+viewKey+':'+(layoutStates[layoutContext.key]?.revision||0)}><Graph entities={entities} relations={relations} childCounts={childCounts} viewStore={graphViews.current[viewKey]} isSubgraph={!!scope} onOpen={openNode} selected={selected} selectedKind={selectedKind} onSelect={select} onEdit={editRecord} focus={focus} depth={depth} includeEnded={includeEnded} search={search} types={activeTypes} owner={owner} reviewOnly={reviewOnly} pathIds={pathIds} showDetail={showDetail} canEdit={canEdit} onMove={queueLayout} onDragStart={startLayoutDrag} saveState={layoutStates[layoutContext.key]} onRetry={()=>layoutSaver.current.flush(layoutContext.key)} onReload={reloadLayout}

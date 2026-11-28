@@ -184,4 +184,4 @@ node tests/appearance-layout-api.mjs
 
 JSON 导出仅包含对象、子图层级和关系。完整恢复还需要 MySQL 备份，才能保留成员和全部审计记录。不要把账号密码、令牌或私钥作为对象属性录入；可保存密码管理工具中的条目编号。
 
-前端无运行时图谱 CDN 依赖；字体会尝试加载 Google Fonts，离线时自动回退到电脑上的中文字体。React Flow 的归属链接保留在画布中。
+前端无运行时图谱 CDN 依赖；字体会尝试加载 Google Fonts，离线时自动回退到电脑上的中文字体。React Flow 及其他依赖的许可见 [第三方许可文件](THIRD_PARTY_LICENSES.txt)。
